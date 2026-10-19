@@ -3,6 +3,7 @@
 #include "config.h"
 #include <scale.h>
 #include <Preferences.h>
+#include "logger.h"
 
 Grinder g_grinder;
 static Preferences s_prefs;
@@ -75,21 +76,24 @@ void Grinder::start() {
     _startMs = millis();
     _state   = GrindState::GRINDING;
     motor(true);
-    Serial.printf("[grind] timed grind for %.1f s\n", _targetTime);
+    applog("[grind] timed grind for %.1f s\n", _targetTime);
   } else {
-    if (!g_scale.connected) return;            // weight mode needs a scale
+    if (!g_scale.connected) {                  // weight mode needs a scale
+      applog("[grind] start ignored: scale not connected");
+      return;
+    }
     g_scale.tare();                            // count only the dose
     _tareMs = millis();
     _state  = GrindState::TARING;              // motor stays OFF until tare settles
     motor(false);
-    Serial.printf("[grind] tare; waiting %d ms before motor\n", PRE_GRIND_TARE_MS);
+    applog("[grind] tare; waiting %d ms before motor\n", PRE_GRIND_TARE_MS);
   }
 }
 
 void Grinder::stop() {
   motor(false);
   if (_state != GrindState::IDLE && _state != GrindState::DONE) {
-    Serial.println("[grind] aborted by user");
+    applog("[grind] aborted by user");
     _state = GrindState::IDLE;
   }
 }
@@ -111,6 +115,12 @@ void Grinder::beginSettle(float weight) {
 
 void Grinder::finish(float weight, bool timedOut) {
   motor(false);
+  if (_mode == GrindMode::TIME)
+    applog("[grind] done (time) %.1f s, scale %.2f g", elapsed(), weight);
+  else
+    applog("[grind] done %.2f g (target %.1f, err %+.2f) in %.1f s, %d pulses%s",
+           weight, _target, weight - _target, elapsed(), _pulseCount,
+           timedOut ? ", TIMED OUT" : "");
   _finalWeight = weight;
   _timedOut    = timedOut;
   _doneMs      = millis();
@@ -125,12 +135,12 @@ void Grinder::update(float weight, bool scaleConnected) {
   if (active) {
     if (_mode == GrindMode::WEIGHT && !scaleConnected) {   // weight mode can't run blind
       motor(false);
-      Serial.println("[grind] SCALE LOST - emergency stop");
+      applog("[grind] SCALE LOST - emergency stop");
       _state = GrindState::IDLE;
       return;
     }
     if ((millis() - _startMs) >= (uint32_t)(MAX_GRIND_SECONDS * 1000)) {
-      Serial.println("[grind] TIMEOUT");
+      applog("[grind] TIMEOUT");
       finish(weight, true);
       return;
     }
@@ -139,12 +149,16 @@ void Grinder::update(float weight, bool scaleConnected) {
   switch (_state) {
     case GrindState::TARING:
       motor(false);
-      if (!scaleConnected) { _state = GrindState::IDLE; return; }
+      if (!scaleConnected) {
+        applog("[grind] scale lost while taring - cancelled");
+        _state = GrindState::IDLE;
+        return;
+      }
       if (millis() - _tareMs >= (uint32_t)PRE_GRIND_TARE_MS) {
         _startMs = millis();
         _state   = GrindState::GRINDING;
         motor(true);
-        Serial.printf("[grind] start target=%.1f, coarse cut at %.1f\n",
+        applog("[grind] start target=%.1f, coarse cut at %.1f\n",
                       _target, _target - APPROACH_MARGIN_G);
       }
       break;
@@ -152,7 +166,7 @@ void Grinder::update(float weight, bool scaleConnected) {
     case GrindState::GRINDING:
       if (_mode == GrindMode::TIME) {
         if ((millis() - _startMs) >= (uint32_t)(_targetTime * 1000.0f)) {
-          Serial.printf("[grind] timed grind complete (%.1f s)\n", _targetTime);
+          applog("[grind] timed grind complete (%.1f s)\n", _targetTime);
           finish(weight, false);
         }
       } else if (_approach == ApproachMode::LEARN) {
@@ -160,7 +174,7 @@ void Grinder::update(float weight, bool scaleConnected) {
         // then cut and let it settle. No pulsing — the settle result trains the
         // offset for next time.
         if (weight >= _target - _learnedOffset) {
-          Serial.printf("[grind] learn cut at %.2f g (target %.1f, offset %.2f)\n",
+          applog("[grind] learn cut at %.2f g (target %.1f, offset %.2f)\n",
                         weight, _target, _learnedOffset);
           beginSettle(weight);
         }
@@ -168,7 +182,7 @@ void Grinder::update(float weight, bool scaleConnected) {
         // Coarse (pulse approach): run until APPROACH_MARGIN_G before target,
         // then let it settle and pulse up.
         if (weight >= _target - APPROACH_MARGIN_G) {
-          Serial.printf("[grind] coarse cut at %.2f g\n", weight);
+          applog("[grind] coarse cut at %.2f g\n", weight);
           beginSettle(weight);
         }
       }
@@ -194,10 +208,10 @@ void Grinder::update(float weight, bool scaleConnected) {
             if (_learnedOffset < LEARN_OFFSET_MIN_G) _learnedOffset = LEARN_OFFSET_MIN_G;
             if (_learnedOffset > LEARN_OFFSET_MAX_G) _learnedOffset = LEARN_OFFSET_MAX_G;
             s_prefs.putFloat("loff", _learnedOffset);
-            Serial.printf("[grind] learn: got %.2f g (err %+.2f) -> offset now %.2f g\n",
+            applog("[grind] learn: got %.2f g (err %+.2f) -> offset now %.2f g\n",
                           weight, err, _learnedOffset);
           } else {
-            Serial.printf("[grind] learn: got %.2f g (err %+.2f, within deadband)\n",
+            applog("[grind] learn: got %.2f g (err %+.2f, within deadband)\n",
                           weight, err);
           }
           finish(weight, false);
@@ -210,14 +224,14 @@ void Grinder::update(float weight, bool scaleConnected) {
         float remaining = _target - weight;
 
         if (weight >= _target - TARGET_EPSILON_G) {
-          Serial.printf("[grind] target reached: %.2f g\n", weight);
+          applog("[grind] target reached: %.2f g\n", weight);
           finish(weight, false);
         } else if (_lastGain > 0.01f && remaining < 0.5f * _lastGain) {
           // Another pulse would overshoot by more than stopping here undershoots.
-          Serial.printf("[grind] stop short: %.2f g (last pulse +%.2f g)\n", weight, _lastGain);
+          applog("[grind] stop short: %.2f g (last pulse +%.2f g)\n", weight, _lastGain);
           finish(weight, false);
         } else if (_pulseCount >= MAX_FINE_PULSES) {
-          Serial.printf("[grind] pulse cap at %.2f g\n", weight);
+          applog("[grind] pulse cap at %.2f g\n", weight);
           finish(weight, false);
         } else {
           // Taper the burst to the remaining deficit so the endgame is gentle.
@@ -230,7 +244,7 @@ void Grinder::update(float weight, bool scaleConnected) {
           _pulseStartMs = now;
           _state        = GrindState::PULSING;
           motor(true);
-          Serial.printf("[grind] pulse %d at %.2f g (-%.2f to go, %lu ms)\n",
+          applog("[grind] pulse %d at %.2f g (-%.2f to go, %lu ms)\n",
                         _pulseCount, weight, remaining, (unsigned long)_pulseMs);
         }
       }
@@ -246,7 +260,10 @@ void Grinder::update(float weight, bool scaleConnected) {
 
     case GrindState::DONE:
       motor(false);
-      if (millis() - _doneMs >= (uint32_t)DONE_HOLD_MS) _state = GrindState::IDLE;
+      if (millis() - _doneMs >= (uint32_t)DONE_HOLD_MS) {
+        applog("[grind] idle");
+        _state = GrindState::IDLE;
+      }
       break;
 
     case GrindState::IDLE:

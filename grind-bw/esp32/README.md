@@ -200,6 +200,51 @@ notifications you want hex-dumped on the serial monitor, then put it back to `0`
 Once both are confirmed on hardware, drop the caveat from the Hardware section
 above.
 
+## Wi-Fi and logs
+
+**Connecting.** Gear → **Wi-Fi** lists nearby networks (strongest first). Tap
+one; secured networks open a password screen with an on-screen keyboard
+(`1#` switches to digits/symbols, `ABC` to capitals). The network is saved in
+NVS and joined automatically on every boot; the switch at the top turns Wi-Fi
+off entirely, and **Forget** clears the saved network. The Wi-Fi icon in the
+bottom bar is blue when connected, yellow while (re)connecting, and gray when
+off or not set up. Hidden SSIDs aren't supported.
+
+**Reading the log.** Once connected, open `http://grind-bw.local/` (or the IP
+shown on the Wi-Fi screen) from a computer or phone on the same network:
+
+| URL | What |
+|---|---|
+| `/` | status (uptime, heap, RSSI) + list of log files |
+| `/log?kb=64` | last 64 KB as text |
+| `/log` | the whole log, oldest first (`?dl=1` downloads it) |
+| `/file?name=…` | a single log file |
+
+There is no authentication, so keep it on a home network.
+
+**What is logged.** Every line is timestamped (local time from NTP once Wi-Fi
+is up, `+uptime` before that) and also echoed to the serial monitor:
+
+- `===` boot banner with boot count and **reset reason** (power-on, PANIC, WDT, BROWNOUT, …)
+- `[touch]` raw press/release with coordinates — shows taps the UI didn't act on
+- `[ui]` every button: START/STOP, +/- with the new target, mode changes, settings/Wi-Fi screens, scale picks
+- `[grind]` tare, cut points, pulses, learned offset, final dose + error, aborts, SCALE LOST, TIMEOUT
+- `[scale]` BLE connect/disconnect, service discovery, link-loss timing
+- `[wifi]` connects, IP, disconnect reason codes, NTP sync
+- `[sys]` every 10 minutes: uptime, free heap, scale/Wi-Fi state
+
+**Storage and rotation.** The log lives in LittleFS on the 3.4 MB `spiffs`
+partition (formatted automatically on first boot). Lines are buffered in PSRAM
+and written every 2 s — but never during a grind's motor phases, because a flash
+write briefly stalls both cores and would delay the motor cut; they are written
+right after. `current.log` rolls over at 64 KB or every 6 h; closed files are
+deleted after 48 h (once the clock has synced) and the oldest are always
+dropped once the total passes 1 MB. All of these are in `config.h`, section 3b/3c,
+along with the time zone (`LOG_TIMEZONE`).
+
+Wi-Fi shares the radio with Bluetooth. To keep the weight stream steady,
+reconnect attempts and network scans are held off while a grind is running.
+
 ## Tuning
 
 Most knobs are at the top of [`firmware/src/config.h`](firmware/src/config.h)
@@ -262,7 +307,8 @@ grind-bw/
         ├── platformio.ini
         ├── include/lv_conf.h
         ├── lib/scale/                         ← reusable Acaia/BooKoo/Timemore BLE driver
-        └── src/                               ← config, grinder, ui, board, main
+        └── src/                               ← config, grinder, ui, board, main,
+                                                 logger (on-flash log), net (Wi-Fi), web (log server)
 ```
 
 ## Credits

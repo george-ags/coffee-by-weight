@@ -18,6 +18,7 @@
 
 #include "board_display.h"
 #include "config.h"
+#include "logger.h"
 #include <Arduino.h>
 #include <Wire.h>
 #include <lvgl.h>
@@ -81,14 +82,25 @@ static bool ft_read(uint16_t* x, uint16_t* y) {
   return true;
 }
 
+// Raw press/release edges go to the log, so a tap that the UI ignored (e.g.
+// "the button didn't respond") can be told apart from one the panel never saw.
 static void touch_cb(lv_indev_drv_t*, lv_indev_data_t* data) {
+  static bool     down = false;
+  static uint32_t downMs = 0;
+  static uint16_t lastX = 0, lastY = 0;
   uint16_t x, y;
   if (ft_read(&x, &y)) {
     data->state = LV_INDEV_STATE_PRESSED;
     data->point.x = x;
     data->point.y = y;
+    lastX = x; lastY = y;
+    if (!down) { down = true; downMs = millis(); applog("[touch] down %u,%u", x, y); }
   } else {
     data->state = LV_INDEV_STATE_RELEASED;
+    if (down) {
+      down = false;
+      applog("[touch] up %u,%u after %lu ms", lastX, lastY, (unsigned long)(millis() - downMs));
+    }
   }
 }
 

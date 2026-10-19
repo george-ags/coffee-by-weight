@@ -19,6 +19,10 @@
 
 enum class Vendor : uint8_t { NONE, ACAIA, BOOKOO, TIMEMORE };
 
+// Receives each diagnostic line (may end in '\n'). Called from the BLE task and
+// NimBLE callbacks, so it must be thread-safe.
+typedef void (*ScaleLogFn)(const char* line);
+
 class CoffeeScale {
  public:
   // Live state. Simple 32-bit/byte values; written in the BLE/notify context,
@@ -36,6 +40,10 @@ class CoffeeScale {
   void begin(const String& savedMac, Vendor savedVendor,
              const char* deviceName = "grind-bw",
              uint32_t scanSeconds = 4);
+
+  // Send the library's diagnostics to fn instead of Serial (nullptr = Serial).
+  // Call before begin() to capture the connect sequence.
+  void setLogger(ScaleLogFn fn);
 
   // Zero the scale. Safe to call from the main loop.
   void tare();

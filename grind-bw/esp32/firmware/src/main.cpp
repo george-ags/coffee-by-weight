@@ -4,8 +4,9 @@
 // LOW before anything else can run, so a reset never leaves the burrs spinning.
 //
 // Concurrency: BLE scan/connect/heartbeat live on their own task (see
-// scale.cpp, core 0). This loop (core 1) runs LVGL, refreshes the UI, and runs
-// the grind state machine against the latest scale weight.
+// scale.cpp, core 0), as do the log flusher and the web server. This loop
+// (core 1) runs LVGL, refreshes the UI, and runs the grind state machine
+// against the latest scale weight.
 
 #include <Arduino.h>
 #include <Preferences.h>
@@ -16,6 +17,8 @@
 #include <scale.h>
 #include "grinder.h"
 #include "ui.h"
+#include "logger.h"
+#include "net.h"
 
 static Preferences s_scalePrefs;
 
@@ -41,10 +44,12 @@ static const char* vendorToStr(Vendor v) {
 void setup() {
   Serial.begin(115200);
   delay(100);
-  Serial.println("\n=== GRIND-BW ===");
 
   // 1. Motor safe-low + load saved target/overshoot.
   g_grinder.begin();
+
+  // 1b. On-flash log (boot banner with reset reason), as early as possible.
+  log_begin();
 
   // 2. Display + touch + LVGL, then build the UI.
   board_display_init();
@@ -57,7 +62,24 @@ void setup() {
   String   savedMac    = s_scalePrefs.getString("mac", "");
   Vendor   savedVendor = vendorFromStr(s_scalePrefs.getString("vendor", ""));
   s_lastSavedMac = savedMac;                 // don't rewrite what we just read
+  applog("[main] saved scale: %s", savedMac.length() ? savedMac.c_str() : "(none)");
+  g_scale.setLogger(log_line);
   g_scale.begin(savedMac, savedVendor, BLE_DEVICE_NAME, SCAN_SECONDS);
+
+  // 4. Wi-Fi (saved network, if any) -> NTP time + log web server.
+  net_begin();
+}
+
+static void heartbeat() {
+  static uint32_t last = 0;
+  uint32_t now = millis();
+  if (now - last < (uint32_t)LOG_HEARTBEAT_MS) return;
+  last = now;
+  applog("[sys] up %lus, heap %u (internal %u, min %u), psram %u, scale %s, wifi %s %d dBm",
+         (unsigned long)(now / 1000), (unsigned)ESP.getFreeHeap(),
+         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)ESP.getMinFreeHeap(),
+         (unsigned)ESP.getFreePsram(), g_scale.connected ? "up" : "down",
+         net_status(), net_rssi());
 }
 
 void loop() {
@@ -65,6 +87,15 @@ void loop() {
 
   // Run the grind state machine against the freshest weight + link status.
   g_grinder.update(g_scale.weight, g_scale.connected);
+
+  // Keep flash (log writes) and the radio (Wi-Fi reconnects/scans) quiet while
+  // the motor phases run — both could delay the cut.
+  GrindState gs = g_grinder.state();
+  bool busy = (gs == GrindState::TARING || gs == GrindState::GRINDING ||
+               gs == GrindState::SETTLING || gs == GrindState::PULSING);
+  log_hold(busy);
+  net_update(busy);
+  heartbeat();
 
   // Refresh the screen.
   ui_update();
@@ -78,7 +109,7 @@ void loop() {
     s_scalePrefs.putString("mac", curMac);
     s_scalePrefs.putString("vendor", vendorToStr(g_scale.vendor));
     s_lastSavedMac = curMac;
-    Serial.printf("[main] saved scale %s (%s)\n", curMac.c_str(), g_scale.vendorName());
+    applog("[main] saved scale %s (%s)\n", curMac.c_str(), g_scale.vendorName());
   }
 
   delay(5);   // keep LVGL responsive without starving the BLE task

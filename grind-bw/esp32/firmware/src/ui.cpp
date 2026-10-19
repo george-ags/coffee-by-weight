@@ -3,15 +3,22 @@
 // Layout (portrait 280x456):
 //   • [ - ]   live weight (big) + "g"   [ + ]   <- readout and target adjust, one row
 //   • ( big round red target = START/STOP )     <- tap the circle to grind
-//   • [ BT ]      [ battery % ]      [ gear ]   <- status + scale picker
+//   • [ BT WiFi ]  [ battery % ]      [ gear ]   <- status + settings
 //   • message line
 //
-// The gear opens a modal listing every scale discovered in the last BLE scan;
-// tapping one selects it (the scale library reconnects to the chosen device).
+// The gear opens a modal with the grind mode, every scale discovered in the
+// last BLE scan (tapping one selects it; the scale library reconnects to the
+// chosen device) and a Wi-Fi entry. The Wi-Fi screen lists nearby networks;
+// tapping a secured one opens a password screen with an on-screen keyboard.
+//
+// Every tap is logged ([ui] lines) next to the raw touch edges from
+// board_display.cpp.
 #include "ui.h"
 #include "config.h"
 #include <scale.h>
 #include "grinder.h"
+#include "logger.h"
+#include "net.h"
 #include <lvgl.h>
 
 // ---- palette ----
@@ -22,7 +29,7 @@ static lv_color_t COL_BG, COL_FG, COL_DIM, COL_ACCENT, COL_RED, COL_RED_DK,
 static lv_obj_t *lbl_weight, *lbl_weight_u;
 static lv_obj_t *btn_minus, *btn_plus;
 static lv_obj_t *btn_start, *lbl_start;          // round target / start-stop
-static lv_obj_t *lbl_conn, *lbl_batt, *btn_gear;
+static lv_obj_t *lbl_conn, *lbl_wifi, *lbl_batt, *btn_gear;
 static lv_obj_t *lbl_msg;
 
 // Start/stop circle + the gear teeth around it — small gray squares that spin
@@ -42,6 +49,16 @@ static lv_obj_t *modal = nullptr;
 static lv_obj_t *modal_list = nullptr;
 static lv_obj_t *btn_mode_pulse = nullptr, *btn_mode_learn = nullptr, *btn_mode_time = nullptr;
 static uint32_t  modal_gen = 0;
+static lv_obj_t *lbl_wifi_btn = nullptr;         // Wi-Fi summary inside settings
+
+// ---- Wi-Fi screen + password screen ----
+#define WIFI_LIST_MAX    12
+static lv_obj_t *wmodal = nullptr, *wlist = nullptr, *wstatus = nullptr, *wswitch = nullptr;
+static uint32_t  wgen = 0;
+static String    wssids[WIFI_LIST_MAX];          // SSIDs behind the list buttons
+static bool      wopen[WIFI_LIST_MAX];
+static lv_obj_t *pmodal = nullptr, *pta = nullptr;
+static String    pssid;                          // network the password is for
 
 static lv_color_t batt_color(int pct) {
   if (pct >= 50) return COL_GREEN;
@@ -56,28 +73,59 @@ static const char* batt_glyph(int p) {
   return LV_SYMBOL_BATTERY_EMPTY;
 }
 
+static const char* state_name(GrindState s) {
+  switch (s) {
+    case GrindState::IDLE:     return "idle";
+    case GrindState::TARING:   return "taring";
+    case GrindState::GRINDING: return "grinding";
+    case GrindState::SETTLING: return "settling";
+    case GrindState::PULSING:  return "pulsing";
+    case GrindState::DONE:     return "done";
+  }
+  return "?";
+}
+static const char* mode_name() {
+  if (g_grinder.mode() == GrindMode::TIME) return "time";
+  return g_grinder.approach() == ApproachMode::LEARN ? "learn" : "pulse";
+}
+static void log_target(const char* what) {
+  if (g_grinder.mode() == GrindMode::TIME) applog("[ui] %s -> %.1f s", what, g_grinder.targetTime());
+  else                                     applog("[ui] %s -> %.1f g", what, g_grinder.target());
+}
+
 // ---------- callbacks ----------
-static void minus_cb(lv_event_t*) { g_grinder.adjustTarget(-1); }
-static void plus_cb (lv_event_t*) { g_grinder.adjustTarget(+1); }
+static void minus_cb(lv_event_t*) { g_grinder.adjustTarget(-1); log_target("minus"); }
+static void plus_cb (lv_event_t*) { g_grinder.adjustTarget(+1); log_target("plus"); }
 static void start_cb(lv_event_t*) {
   GrindState s = g_grinder.state();
-  if (s != GrindState::IDLE && s != GrindState::DONE) g_grinder.stop();
-  else                                                g_grinder.start();
+  if (s != GrindState::IDLE && s != GrindState::DONE) {
+    applog("[ui] STOP tapped (%s)", state_name(s));
+    g_grinder.stop();
+  } else {
+    applog("[ui] START tapped (%s mode, target %.1f)", mode_name(),
+           g_grinder.mode() == GrindMode::TIME ? g_grinder.targetTime() : g_grinder.target());
+    g_grinder.start();
+  }
 }
 
 static void modal_open();
 static void modal_close();
 static void modal_populate();
+static void wifi_open();
 
-static void gear_cb  (lv_event_t*) { modal_open(); }
-static void close_cb (lv_event_t*) { modal_close(); }
-static void rescan_cb(lv_event_t*) { g_scale.rescan(); }
+static void gear_cb  (lv_event_t*) { applog("[ui] settings opened"); modal_open(); }
+static void close_cb (lv_event_t*) { applog("[ui] settings closed"); modal_close(); }
+static void rescan_cb(lv_event_t*) { applog("[ui] scale rescan"); g_scale.rescan(); }
 static void pick_cb  (lv_event_t* e) {
   int idx = (int)(intptr_t)lv_event_get_user_data(e);
   String name, mac; Vendor v;
-  if (g_scale.discoveredAt(idx, name, mac, v)) g_scale.selectScale(mac, v);
+  if (g_scale.discoveredAt(idx, name, mac, v)) {
+    applog("[ui] scale picked: %s %s", name.c_str(), mac.c_str());
+    g_scale.selectScale(mac, v);
+  }
   modal_close();
 }
+static void wifi_cb(lv_event_t*) { modal_close(); wifi_open(); }
 
 // highlight the active grind-mode button (Pulse / Learn are weight-mode
 // strategies; Time is the timer mode)
@@ -92,12 +140,15 @@ static void refresh_mode_btns() {
 }
 static void mode_pulse_cb(lv_event_t*) {
   g_grinder.setMode(GrindMode::WEIGHT); g_grinder.setApproach(ApproachMode::PULSE); refresh_mode_btns();
+  applog("[ui] mode -> %s", mode_name());
 }
 static void mode_learn_cb(lv_event_t*) {
   g_grinder.setMode(GrindMode::WEIGHT); g_grinder.setApproach(ApproachMode::LEARN); refresh_mode_btns();
+  applog("[ui] mode -> %s", mode_name());
 }
 static void mode_time_cb(lv_event_t*) {
   g_grinder.setMode(GrindMode::TIME); refresh_mode_btns();
+  applog("[ui] mode -> %s", mode_name());
 }
 
 // ---------- helper ----------
@@ -201,9 +252,17 @@ void ui_create() {
   lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
-  lbl_conn = lv_label_create(bar);
+  lv_obj_t* icons = lv_obj_create(bar);
+  lv_obj_remove_style_all(icons);
+  lv_obj_set_size(icons, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(icons, LV_FLEX_FLOW_ROW);
+  lv_obj_set_style_pad_column(icons, 8, 0);
+  lbl_conn = lv_label_create(icons);
   lv_obj_set_style_text_font(lbl_conn, &lv_font_montserrat_20, 0);
   lv_label_set_text(lbl_conn, LV_SYMBOL_BLUETOOTH);
+  lbl_wifi = lv_label_create(icons);
+  lv_obj_set_style_text_font(lbl_wifi, &lv_font_montserrat_20, 0);
+  lv_label_set_text(lbl_wifi, LV_SYMBOL_WIFI);
 
   lbl_batt = lv_label_create(bar);
   lv_obj_set_style_text_font(lbl_batt, &lv_font_montserrat_20, 0);
@@ -216,6 +275,77 @@ void ui_create() {
   lv_obj_set_style_text_color(lbl_msg, COL_DIM, 0);
   lv_obj_set_style_text_font(lbl_msg, &lv_font_montserrat_20, 0);
   lv_label_set_text(lbl_msg, "");
+}
+
+// ---------- overlays ----------
+// Full-screen dimmed layer that swallows taps meant for the screen below.
+static lv_obj_t* overlay_create(lv_opa_t opa) {
+  lv_obj_t* o = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(o, LV_PCT(100), LV_PCT(100));
+  lv_obj_set_style_bg_color(o, lv_color_hex(0x000000), 0);
+  lv_obj_set_style_bg_opa(o, opa, 0);
+  lv_obj_set_style_border_width(o, 0, 0);
+  lv_obj_set_style_radius(o, 0, 0);
+  lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+  return o;
+}
+
+static lv_obj_t* panel_create(lv_obj_t* parent, lv_coord_t w, lv_coord_t h, const char* title) {
+  lv_obj_t* panel = lv_obj_create(parent);
+  lv_obj_set_size(panel, w, h);
+  lv_obj_center(panel);
+  lv_obj_set_style_bg_color(panel, COL_BG, 0);
+  lv_obj_set_style_border_color(panel, COL_ACCENT, 0);
+  lv_obj_set_style_border_width(panel, 1, 0);
+  lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_all(panel, 10, 0);
+  lv_obj_set_style_pad_row(panel, 8, 0);
+  if (title) {
+    lv_obj_t* t = lv_label_create(panel);
+    lv_obj_set_style_text_color(t, COL_FG, 0);
+    lv_obj_set_style_text_font(t, &lv_font_montserrat_20, 0);
+    lv_label_set_text(t, title);
+  }
+  return panel;
+}
+
+static lv_obj_t* row_create(lv_obj_t* parent) {
+  lv_obj_t* row = lv_obj_create(parent);
+  lv_obj_remove_style_all(row);
+  lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  return row;
+}
+
+static lv_obj_t* scroll_list_create(lv_obj_t* parent, lv_coord_t h) {
+  lv_obj_t* l = lv_obj_create(parent);
+  lv_obj_set_size(l, LV_PCT(100), h);
+  lv_obj_set_flex_flow(l, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(l, 6, 0);
+  lv_obj_set_style_bg_opa(l, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(l, 0, 0);
+  return l;
+}
+
+static lv_obj_t* dim_label(lv_obj_t* parent, const char* txt) {
+  lv_obj_t* l = lv_label_create(parent);
+  lv_obj_set_style_text_color(l, COL_DIM, 0);
+  lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
+  lv_label_set_text(l, txt);
+  return l;
+}
+
+// One-line Wi-Fi summary for the settings button.
+static void wifi_summary(char* out, size_t n) {
+  if (net_connected())
+    snprintf(out, n, LV_SYMBOL_WIFI "  %s  %s", net_ssid().c_str(), net_ip().c_str());
+  else if (net_enabled() && net_ssid().length())
+    snprintf(out, n, LV_SYMBOL_WIFI "  %s: %s", net_ssid().c_str(), net_status());
+  else
+    snprintf(out, n, LV_SYMBOL_WIFI "  Wi-Fi: %s", net_status());
 }
 
 // ---------- settings modal ----------
@@ -251,65 +381,31 @@ static void modal_populate() {
 
 static void modal_open() {
   if (modal) return;
-  modal = lv_obj_create(lv_layer_top());
-  lv_obj_set_size(modal, LV_PCT(100), LV_PCT(100));
-  lv_obj_set_style_bg_color(modal, lv_color_hex(0x000000), 0);
-  lv_obj_set_style_bg_opa(modal, LV_OPA_70, 0);
-  lv_obj_set_style_border_width(modal, 0, 0);
-  lv_obj_clear_flag(modal, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_flag(modal, LV_OBJ_FLAG_CLICKABLE);   // absorb taps to the screen below
-
-  lv_obj_t* panel = lv_obj_create(modal);
-  lv_obj_set_size(panel, 250, 410);
-  lv_obj_center(panel);
-  lv_obj_set_style_bg_color(panel, COL_BG, 0);
-  lv_obj_set_style_border_color(panel, COL_ACCENT, 0);
-  lv_obj_set_style_border_width(panel, 1, 0);
-  lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_all(panel, 10, 0);
-  lv_obj_set_style_pad_row(panel, 8, 0);
-
-  lv_obj_t* title = lv_label_create(panel);
-  lv_obj_set_style_text_color(title, COL_FG, 0);
-  lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
-  lv_label_set_text(title, "Settings");
+  modal = overlay_create(LV_OPA_70);
+  lv_obj_t* panel = panel_create(modal, 250, 410, "Settings");
 
   // grind-mode selector
-  lv_obj_t* mlbl = lv_label_create(panel);
-  lv_obj_set_style_text_color(mlbl, COL_DIM, 0);
-  lv_obj_set_style_text_font(mlbl, &lv_font_montserrat_14, 0);
-  lv_label_set_text(mlbl, "Grind mode");
-
-  lv_obj_t* mrow = lv_obj_create(panel);
-  lv_obj_remove_style_all(mrow);
-  lv_obj_set_size(mrow, LV_PCT(100), LV_SIZE_CONTENT);
-  lv_obj_set_flex_flow(mrow, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(mrow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  dim_label(panel, "Grind mode");
+  lv_obj_t* mrow = row_create(panel);
   // Pulse + Learn are the two weight-mode strategies; Time is the timer mode.
   btn_mode_pulse = mk_btn(mrow, "Pulse", mode_pulse_cb, 70, 52, COL_ACCENT, &lv_font_montserrat_14, nullptr);
   btn_mode_learn = mk_btn(mrow, "Learn", mode_learn_cb, 70, 52, COL_ACCENT, &lv_font_montserrat_14, nullptr);
   btn_mode_time  = mk_btn(mrow, "Time",  mode_time_cb,  70, 52, COL_ACCENT, &lv_font_montserrat_14, nullptr);
   refresh_mode_btns();
 
-  // scale picker
-  lv_obj_t* slbl = lv_label_create(panel);
-  lv_obj_set_style_text_color(slbl, COL_DIM, 0);
-  lv_obj_set_style_text_font(slbl, &lv_font_montserrat_14, 0);
-  lv_label_set_text(slbl, "Scale");
+  // scale picker (shorter than before to make room for the Wi-Fi row)
+  dim_label(panel, "Scale");
+  modal_list = scroll_list_create(panel, 116);
 
-  modal_list = lv_obj_create(panel);
-  lv_obj_set_size(modal_list, LV_PCT(100), 170);
-  lv_obj_set_flex_flow(modal_list, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_style_pad_row(modal_list, 6, 0);
-  lv_obj_set_style_bg_opa(modal_list, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(modal_list, 0, 0);
+  // Wi-Fi entry — the label is refreshed live in ui_update()
+  char ws[64];
+  wifi_summary(ws, sizeof(ws));
+  lv_obj_t* wb = mk_btn(panel, ws, wifi_cb, LV_PCT(100), 46, COL_ACCENT, &lv_font_montserrat_14, &lbl_wifi_btn);
+  lv_label_set_long_mode(lbl_wifi_btn, LV_LABEL_LONG_DOT);
+  lv_obj_set_width(lbl_wifi_btn, LV_PCT(100));
+  (void)wb;
 
-  lv_obj_t* row = lv_obj_create(panel);
-  lv_obj_remove_style_all(row);
-  lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
-  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_t* row = row_create(panel);
   mk_btn(row, LV_SYMBOL_REFRESH " Rescan", rescan_cb, 108, 52, COL_ACCENT, &lv_font_montserrat_14, nullptr);
   mk_btn(row, LV_SYMBOL_CLOSE  " Close",  close_cb,  108, 52, COL_ACCENT, &lv_font_montserrat_14, nullptr);
 
@@ -322,6 +418,181 @@ static void modal_close() {
   lv_obj_del(modal);
   modal = nullptr;
   modal_list = nullptr;
+  lbl_wifi_btn = nullptr;
+}
+
+// ---------- Wi-Fi screen ----------
+static void wifi_close();
+static void pwd_open(const String& ssid);
+
+static void wifi_populate() {
+  if (!wlist) return;
+  lv_obj_clean(wlist);
+  int n = net_scan_count();
+  if (!net_enabled())            { dim_label(wlist, "Wi-Fi is off"); return; }
+  if (n == 0 && net_scan_busy()) { dim_label(wlist, "scanning..."); return; }
+  if (n == 0)                    { dim_label(wlist, "no networks found -\ntap Scan"); return; }
+  String cur = net_ssid();
+  for (int i = 0; i < n && i < WIFI_LIST_MAX; i++) {
+    WifiNet w;
+    if (!net_scan_at(i, w)) continue;
+    wssids[i] = w.ssid;
+    wopen[i]  = w.open;
+    char txt[64];
+    snprintf(txt, sizeof(txt), "%s  %d%s", w.ssid.c_str(), w.rssi, w.open ? "  open" : "");
+    lv_obj_t* b = lv_btn_create(wlist);
+    lv_obj_set_size(b, LV_PCT(100), 46);
+    lv_obj_set_style_bg_color(b, w.ssid == cur ? COL_GREEN : COL_ACCENT, 0);
+    lv_obj_add_event_cb(b, [](lv_event_t* e) {
+      int i = (int)(intptr_t)lv_event_get_user_data(e);
+      applog("[ui] wifi network tapped: %s", wssids[i].c_str());
+      if (wopen[i]) net_connect(wssids[i], "");
+      else          pwd_open(wssids[i]);
+    }, LV_EVENT_CLICKED, (void*)(intptr_t)i);
+    lv_obj_t* l = lv_label_create(b);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(l, LV_PCT(100));
+    lv_label_set_text(l, txt);
+    lv_obj_center(l);
+  }
+}
+
+static void wifi_refresh_status() {
+  if (!wstatus) return;
+  char s[160];
+  if (!net_enabled())
+    snprintf(s, sizeof(s), "Wi-Fi is off");
+  else if (net_connected())
+    snprintf(s, sizeof(s), "Connected to %s\n%s  (%d dBm)\nlogs: http://%s.local",
+             net_ssid().c_str(), net_ip().c_str(), net_rssi(), WIFI_HOSTNAME);
+  else if (net_ssid().length())
+    snprintf(s, sizeof(s), "%s\n%s", net_ssid().c_str(), net_status());
+  else
+    snprintf(s, sizeof(s), "Pick a network below");
+  lv_label_set_text(wstatus, s);
+  if (net_enabled()) lv_obj_add_state(wswitch, LV_STATE_CHECKED);
+  else               lv_obj_clear_state(wswitch, LV_STATE_CHECKED);
+}
+
+static void wifi_open() {
+  if (wmodal) return;
+  applog("[ui] wifi screen opened");
+  wmodal = overlay_create(LV_OPA_70);
+  lv_obj_t* panel = panel_create(wmodal, 250, 410, nullptr);
+
+  lv_obj_t* hrow = row_create(panel);
+  lv_obj_t* title = lv_label_create(hrow);
+  lv_obj_set_style_text_color(title, COL_FG, 0);
+  lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
+  lv_label_set_text(title, "Wi-Fi");
+  wswitch = lv_switch_create(hrow);
+  lv_obj_add_event_cb(wswitch, [](lv_event_t* e) {
+    bool on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    applog("[ui] wifi switch -> %s", on ? "on" : "off");
+    net_set_enabled(on);
+    if (on) net_scan_start();
+    wifi_populate();
+  }, LV_EVENT_VALUE_CHANGED, nullptr);
+
+  wstatus = dim_label(panel, "");
+  lv_obj_set_width(wstatus, LV_PCT(100));
+  lv_label_set_long_mode(wstatus, LV_LABEL_LONG_WRAP);
+
+  wlist = scroll_list_create(panel, 196);
+
+  lv_obj_t* row = row_create(panel);
+  mk_btn(row, LV_SYMBOL_REFRESH " Scan", [](lv_event_t*) {
+    applog("[ui] wifi scan");
+    net_scan_start();
+    wifi_populate();
+  }, 70, 52, COL_ACCENT, &lv_font_montserrat_14, nullptr);
+  mk_btn(row, "Forget", [](lv_event_t*) {
+    applog("[ui] wifi forget");
+    net_forget();
+    wifi_populate();
+  }, 70, 52, COL_ACCENT, &lv_font_montserrat_14, nullptr);
+  mk_btn(row, LV_SYMBOL_LEFT " Back", [](lv_event_t*) {
+    wifi_close();
+    modal_open();
+  }, 70, 52, COL_ACCENT, &lv_font_montserrat_14, nullptr);
+
+  wifi_refresh_status();
+  wgen = net_scan_gen();
+  net_scan_start();
+  wifi_populate();
+}
+
+static void wifi_close() {
+  if (!wmodal) return;
+  applog("[ui] wifi screen closed");
+  lv_obj_del_async(wmodal);        // may be called from one of its own buttons
+  wmodal = wlist = wstatus = wswitch = nullptr;
+}
+
+// ---------- password screen ----------
+// Full-screen so the keyboard gets the whole 280 px width. The password is
+// shown in clear text: on a 1.6" panel catching typos matters more.
+static void pwd_close() {
+  if (!pmodal) return;
+  lv_obj_del_async(pmodal);
+  pmodal = pta = nullptr;
+}
+
+static void pwd_done(lv_event_t* e) {
+  if (!pmodal) return;             // OK fires READY on both keyboard and textarea
+  lv_event_code_t code = lv_event_get_code(e);
+  bool ok = (code == LV_EVENT_READY) || (code == LV_EVENT_CLICKED &&
+            (intptr_t)lv_event_get_user_data(e) == 1);
+  if (ok) {
+    String pass = lv_textarea_get_text(pta);
+    applog("[ui] wifi password entered for %s (%u chars)", pssid.c_str(), (unsigned)pass.length());
+    net_connect(pssid, pass);
+  } else {
+    applog("[ui] wifi password cancelled");
+  }
+  pwd_close();
+}
+
+static void pwd_open(const String& ssid) {
+  if (pmodal) return;
+  pssid  = ssid;
+  pmodal = overlay_create(LV_OPA_COVER);
+  lv_obj_set_style_bg_color(pmodal, COL_BG, 0);
+
+  lv_obj_t* t = lv_label_create(pmodal);
+  lv_obj_set_width(t, 260);
+  lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_text_color(t, COL_DIM, 0);
+  lv_obj_set_style_text_font(t, &lv_font_montserrat_14, 0);
+  lv_label_set_text_fmt(t, "Password for %s", ssid.c_str());
+  lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 14);
+
+  pta = lv_textarea_create(pmodal);
+  lv_textarea_set_one_line(pta, true);
+  lv_textarea_set_placeholder_text(pta, "password");
+  lv_obj_set_width(pta, 260);
+  lv_obj_set_style_text_font(pta, &lv_font_montserrat_20, 0);
+  lv_obj_align(pta, LV_ALIGN_TOP_MID, 0, 40);
+  lv_obj_add_state(pta, LV_STATE_FOCUSED);       // show the cursor
+  lv_obj_add_event_cb(pta, pwd_done, LV_EVENT_READY, nullptr);
+
+  lv_obj_t* row = lv_obj_create(pmodal);
+  lv_obj_remove_style_all(row);
+  lv_obj_set_size(row, 260, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_align(row, LV_ALIGN_TOP_MID, 0, 104);
+  mk_btn(row, LV_SYMBOL_CLOSE " Cancel", pwd_done, 120, 48, COL_ACCENT, &lv_font_montserrat_14, nullptr, (void*)0);
+  mk_btn(row, LV_SYMBOL_OK " Connect",  pwd_done, 120, 48, COL_BLUE,   &lv_font_montserrat_14, nullptr, (void*)1);
+
+  lv_obj_t* kb = lv_keyboard_create(pmodal);
+  lv_obj_set_size(kb, LCD_WIDTH, 260);
+  lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+  lv_keyboard_set_textarea(kb, pta);
+  lv_obj_add_event_cb(kb, pwd_done, LV_EVENT_READY, nullptr);
+  lv_obj_add_event_cb(kb, pwd_done, LV_EVENT_CANCEL, nullptr);
 }
 
 // ---------- per-loop refresh ----------
@@ -389,8 +660,11 @@ void ui_update() {
   lv_color_t tcol = flashGreen ? COL_GREEN : COL_TEETH;
   for (int i = 0; i < GEAR_TEETH; i++) lv_obj_set_style_bg_color(teeth[i], tcol, 0);
 
-  // connectivity icon
+  // connectivity icons
   lv_obj_set_style_text_color(lbl_conn, conn ? COL_BLUE : COL_DIM, 0);
+  lv_obj_set_style_text_color(lbl_wifi,
+      net_connected() ? COL_BLUE
+    : (net_enabled() && net_ssid().length()) ? COL_YELLOW : COL_DIM, 0);
 
   // battery (color-coded)
   if (conn) {
@@ -431,5 +705,17 @@ void ui_update() {
   if (modal && g_scale.scanGeneration() != modal_gen) {
     modal_gen = g_scale.scanGeneration();
     modal_populate();
+  }
+  if (lbl_wifi_btn) {
+    char ws[64];
+    wifi_summary(ws, sizeof(ws));
+    lv_label_set_text(lbl_wifi_btn, ws);
+  }
+  if (wmodal) {
+    wifi_refresh_status();
+    if (net_scan_gen() != wgen) {
+      wgen = net_scan_gen();
+      wifi_populate();
+    }
   }
 }

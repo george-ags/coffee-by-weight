@@ -30,6 +30,23 @@
 
 CoffeeScale g_scale;
 
+// Diagnostics go to the app's hook when one is installed (see setLogger), else
+// straight to Serial.
+static ScaleLogFn s_logFn = nullptr;
+static void slog(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+static void slog(const char* fmt, ...) {
+  char line[192];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(line, sizeof(line), fmt, ap);
+  va_end(ap);
+  if (s_logFn) { s_logFn(line); return; }
+  Serial.print(line);
+  size_t n = strlen(line);
+  if (!n || line[n - 1] != '\n') Serial.println();
+}
+void CoffeeScale::setLogger(ScaleLogFn fn) { s_logFn = fn; }
+
 // Acaia stops streaming weight without a periodic heartbeat (~2 s). This is a
 // protocol requirement, not an app setting, so it lives here in the library.
 static const uint32_t ACAIA_HEARTBEAT_MS = 2000;
@@ -269,11 +286,11 @@ static void notifyTrampoline(NimBLERemoteCharacteristic*, uint8_t* data, size_t 
 // below already localizes the problem (link-level vs post-handshake).
 class ClientCB : public NimBLEClientCallbacks {
   void onConnect(NimBLEClient*) override {
-    Serial.println("[scale] link up");
+    slog("[scale] link up");
     Serial.flush();
   }
   void onDisconnect(NimBLEClient*) override {
-    Serial.println("[scale] link down");
+    slog("[scale] link down");
     Serial.flush();
   }
 };
@@ -357,16 +374,21 @@ bool CoffeeScale::scanAndConnect() {
   if (pick >= 0) chosen = s_found[pick];
   portEXIT_CRITICAL(&s_foundMux);
 
+  // A miss repeats every scan (~5 s) while the scale is off, so log the first
+  // and then every 60th to keep the on-flash log readable.
+  static uint32_t s_misses = 0;
   if (pick < 0) {
-    if (_mac.length())
-      Serial.printf("[scale] chosen scale %s not in range; waiting\n", _mac.c_str());
+    if (_mac.length() && (s_misses++ % 60) == 0)
+      slog("[scale] chosen scale %s not in range; waiting (miss #%lu)\n",
+           _mac.c_str(), (unsigned long)s_misses);
     return false;
   }
+  s_misses = 0;
 
   _mac   = chosen.mac;
   vendor = chosen.vendor;
   NimBLEAddress addr = s_foundAddr[pick];
-  Serial.printf("[scale] connecting to %s (%s)\n", _mac.c_str(), vendorName());
+  slog("[scale] connecting to %s (%s)\n", _mac.c_str(), vendorName());
 
   NimBLEClient* client = NimBLEDevice::createClient();
   _client = client;
@@ -379,12 +401,12 @@ bool CoffeeScale::scanAndConnect() {
   client->setConnectionParams(24, 40, 0, 600);
   client->setConnectTimeout(10);            // seconds; default 30 stalls the task too long
   if (!client->connect(addr)) {             // typed address preserves random/public
-    Serial.println("[scale] connect failed");
+    slog("[scale] connect failed");
     Serial.flush();
     NimBLEDevice::deleteClient(client); _client = nullptr;
     return false;
   }
-  Serial.printf("[scale] connected link (mtu %u), discovering services…\n",
+  slog("[scale] connected link (mtu %u), discovering services…\n",
                 (unsigned)client->getMTU());
   Serial.flush();
 
@@ -399,7 +421,7 @@ bool CoffeeScale::scanAndConnect() {
   connected = true;
   s_linkUpMs     = millis();
   s_lastNotifyMs = millis();
-  Serial.println("[scale] connected");
+  slog("[scale] connected");
   Serial.flush();
   return true;
 }
@@ -448,7 +470,7 @@ bool CoffeeScale::setupBookoo() {
   // drop the link if discovery starts the instant the connection completes.
   vTaskDelay(pdMS_TO_TICKS(300));
   if (!client->isConnected()) {
-    Serial.println("[scale] BooKoo: peer dropped us before discovery");
+    slog("[scale] BooKoo: peer dropped us before discovery");
     Serial.flush();
     return false;
   }
@@ -458,7 +480,7 @@ bool CoffeeScale::setupBookoo() {
   // gives no clue what they *do* use.
   std::vector<NimBLERemoteService*>* services = client->getServices(true);
   if (!services || services->empty()) {
-    Serial.println("[scale] BooKoo: discovery returned NO services (link dropped)");
+    slog("[scale] BooKoo: discovery returned NO services (link dropped)");
     Serial.flush();
     return false;
   }
@@ -466,21 +488,21 @@ bool CoffeeScale::setupBookoo() {
   NimBLERemoteCharacteristic *notify = nullptr, *write = nullptr;   // exact FF11 / FF12
   NimBLERemoteCharacteristic *anyNotify = nullptr, *anyWrite = nullptr;  // fallback
 
-  Serial.printf("[scale] %u services discovered:\n", (unsigned)services->size());
+  slog("[scale] %u services discovered:\n", (unsigned)services->size());
   Serial.flush();
   for (auto* svc : *services) {
     std::string su = svc->getUUID().toString();
     for (auto& c : su) c = tolower((unsigned char)c);
-    Serial.printf("  svc %s\n", su.c_str());
+    slog("  svc %s\n", su.c_str());
     Serial.flush();
     auto* chars = svc->getCharacteristics(true);
-    if (!chars) { Serial.println("    (no characteristics)"); Serial.flush(); continue; }
+    if (!chars) { slog("    (no characteristics)"); Serial.flush(); continue; }
     for (auto* ch : *chars) {
       std::string u = ch->getUUID().toString();
       for (auto& c : u) c = tolower((unsigned char)c);
       bool canN = ch->canNotify() || ch->canIndicate();
       bool canW = ch->canWrite() || ch->canWriteNoResponse();
-      Serial.printf("    chr %s%s%s\n", u.c_str(), canN ? " [notify]" : "", canW ? " [write]" : "");
+      slog("    chr %s%s%s\n", u.c_str(), canN ? " [notify]" : "", canW ? " [write]" : "");
       Serial.flush();
       vTaskDelay(pdMS_TO_TICKS(5));            // don't outrun the USB-CDC buffer
 
@@ -495,14 +517,14 @@ bool CoffeeScale::setupBookoo() {
 
   if (!notify && anyNotify) {
     notify = anyNotify;
-    Serial.println("[scale] BooKoo: no FF11 — falling back to first vendor notify char");
+    slog("[scale] BooKoo: no FF11 — falling back to first vendor notify char");
   }
   if (!write && anyWrite) {
     write = anyWrite;
-    Serial.println("[scale] BooKoo: no FF12 — falling back to first vendor write char");
+    slog("[scale] BooKoo: no FF12 — falling back to first vendor write char");
   }
   if (!notify) {
-    Serial.println("[scale] BooKoo: no usable notify characteristic in the list above");
+    slog("[scale] BooKoo: no usable notify characteristic in the list above");
     Serial.flush();
     return false;
   }
@@ -510,14 +532,14 @@ bool CoffeeScale::setupBookoo() {
   // A missing write char is survivable: weight still streams, only tare breaks.
   _notifyChar = notify;
   _writeChar  = write;
-  if (!write) Serial.println("[scale] BooKoo: WARNING no write char — tare will not work");
+  if (!write) slog("[scale] BooKoo: WARNING no write char — tare will not work");
 
   if (!notify->subscribe(true, notifyTrampoline)) {
-    Serial.println("[scale] BooKoo subscribe failed");
+    slog("[scale] BooKoo subscribe failed");
     Serial.flush();
     return false;
   }
-  Serial.printf("[scale] BooKoo subscribed on %s\n", notify->getUUID().toString().c_str());
+  slog("[scale] BooKoo subscribed on %s\n", notify->getUUID().toString().c_str());
   Serial.flush();
 
 #if BOOKOO_AUTO_OFF_MIN
@@ -532,7 +554,7 @@ bool CoffeeScale::setupBookoo() {
     uint8_t f[6] = {0x03, 0x0A, 0x03, 0x00, mins, 0x00};
     f[5] = f[0] ^ f[1] ^ f[2] ^ f[3] ^ f[4];
     writeRaw(f, sizeof(f));
-    Serial.printf("[scale] BooKoo: set auto-off to %u min [%02X %02X %02X %02X %02X %02X]\n",
+    slog("[scale] BooKoo: set auto-off to %u min [%02X %02X %02X %02X %02X %02X]\n",
                   (unsigned)mins, f[0], f[1], f[2], f[3], f[4], f[5]);
     Serial.flush();
   }
@@ -552,17 +574,17 @@ bool CoffeeScale::setupAcaia() {
   // visible in the log.
   std::vector<NimBLERemoteService*>* services = client->getServices(true);
   if (!services || services->empty()) {
-    Serial.println("[scale] discovery returned NO services");
+    slog("[scale] discovery returned NO services");
     return false;
   }
-  Serial.printf("[scale] %u services discovered:\n", (unsigned)services->size());
+  slog("[scale] %u services discovered:\n", (unsigned)services->size());
   for (auto* svc : *services) {
-    Serial.printf("  svc %s\n", svc->getUUID().toString().c_str());
+    slog("  svc %s\n", svc->getUUID().toString().c_str());
     auto* chars = svc->getCharacteristics(true);
-    if (!chars) { Serial.println("    (no characteristics)"); continue; }
+    if (!chars) { slog("    (no characteristics)"); continue; }
     for (auto* ch : *chars) {
       std::string u = ch->getUUID().toString();
-      Serial.printf("    chr %s%s%s\n", u.c_str(),
+      slog("    chr %s%s%s\n", u.c_str(),
                     ch->canNotify() ? " [notify]" : "",
                     (ch->canWrite() || ch->canWriteNoResponse()) ? " [write]" : "");
       for (auto& c : u) c = tolower((unsigned char)c);
@@ -573,11 +595,11 @@ bool CoffeeScale::setupAcaia() {
       }
     }
   }
-  if (!found) { Serial.println("[scale] no known Acaia characteristic in the list above"); return false; }
+  if (!found) { slog("[scale] no known Acaia characteristic in the list above"); return false; }
 
   _notifyChar = found; _writeChar = found;
-  if (!found->subscribe(true, notifyTrampoline)) { Serial.println("[scale] Acaia subscribe failed"); return false; }
-  Serial.printf("[scale] Acaia char found (%s), sending handshake\n", _acaiaPyxis ? "pyxis" : "old");
+  if (!found->subscribe(true, notifyTrampoline)) { slog("[scale] Acaia subscribe failed"); return false; }
+  slog("[scale] Acaia char found (%s), sending handshake\n", _acaiaPyxis ? "pyxis" : "old");
 
   // Handshake (ID, notification request x2, heartbeat).
   auto id  = acaiaId(_acaiaPyxis);    writeRaw(id.data(), id.size());     delay(200);
@@ -598,14 +620,14 @@ bool CoffeeScale::setupTimemore() {
   // unrecognized one is visible.
   vTaskDelay(pdMS_TO_TICKS(300));
   if (!client->isConnected()) {
-    Serial.println("[scale] Timemore: peer dropped us before discovery");
+    slog("[scale] Timemore: peer dropped us before discovery");
     Serial.flush();
     return false;
   }
 
   std::vector<NimBLERemoteService*>* services = client->getServices(true);
   if (!services || services->empty()) {
-    Serial.println("[scale] Timemore: discovery returned NO services (link dropped)");
+    slog("[scale] Timemore: discovery returned NO services (link dropped)");
     Serial.flush();
     return false;
   }
@@ -613,21 +635,21 @@ bool CoffeeScale::setupTimemore() {
   NimBLERemoteCharacteristic *notify = nullptr, *write = nullptr;        // exact FFF1 / FFF2
   NimBLERemoteCharacteristic *anyNotify = nullptr, *anyWrite = nullptr;  // fallback
 
-  Serial.printf("[scale] %u services discovered:\n", (unsigned)services->size());
+  slog("[scale] %u services discovered:\n", (unsigned)services->size());
   Serial.flush();
   for (auto* svc : *services) {
     std::string su = svc->getUUID().toString();
     for (auto& c : su) c = tolower((unsigned char)c);
-    Serial.printf("  svc %s\n", su.c_str());
+    slog("  svc %s\n", su.c_str());
     Serial.flush();
     auto* chars = svc->getCharacteristics(true);
-    if (!chars) { Serial.println("    (no characteristics)"); Serial.flush(); continue; }
+    if (!chars) { slog("    (no characteristics)"); Serial.flush(); continue; }
     for (auto* ch : *chars) {
       std::string u = ch->getUUID().toString();
       for (auto& c : u) c = tolower((unsigned char)c);
       bool canN = ch->canNotify() || ch->canIndicate();
       bool canW = ch->canWrite() || ch->canWriteNoResponse();
-      Serial.printf("    chr %s%s%s\n", u.c_str(), canN ? " [notify]" : "", canW ? " [write]" : "");
+      slog("    chr %s%s%s\n", u.c_str(), canN ? " [notify]" : "", canW ? " [write]" : "");
       Serial.flush();
       vTaskDelay(pdMS_TO_TICKS(5));            // don't outrun the USB-CDC buffer
 
@@ -642,14 +664,14 @@ bool CoffeeScale::setupTimemore() {
 
   if (!notify && anyNotify) {
     notify = anyNotify;
-    Serial.println("[scale] Timemore: no FFF1 — falling back to first vendor notify char");
+    slog("[scale] Timemore: no FFF1 — falling back to first vendor notify char");
   }
   if (!write && anyWrite) {
     write = anyWrite;
-    Serial.println("[scale] Timemore: no FFF2 — falling back to first vendor write char");
+    slog("[scale] Timemore: no FFF2 — falling back to first vendor write char");
   }
   if (!notify) {
-    Serial.println("[scale] Timemore: no usable notify characteristic in the list above");
+    slog("[scale] Timemore: no usable notify characteristic in the list above");
     Serial.flush();
     return false;
   }
@@ -657,15 +679,15 @@ bool CoffeeScale::setupTimemore() {
   // A missing write char is survivable: weight still streams, only tare breaks.
   _notifyChar = notify;
   _writeChar  = write;
-  if (!write) Serial.println("[scale] Timemore: WARNING no write char — tare will not work");
+  if (!write) slog("[scale] Timemore: WARNING no write char — tare will not work");
 
   // Subscribing starts the 100 ms weight stream: no handshake, no heartbeat.
   if (!notify->subscribe(true, notifyTrampoline)) {
-    Serial.println("[scale] Timemore subscribe failed");
+    slog("[scale] Timemore subscribe failed");
     Serial.flush();
     return false;
   }
-  Serial.printf("[scale] Timemore subscribed on %s\n", notify->getUUID().toString().c_str());
+  slog("[scale] Timemore subscribed on %s\n", notify->getUUID().toString().c_str());
   Serial.flush();
 
   // Battery is read/notify and may not push until it changes, so ask once.
@@ -690,7 +712,7 @@ void CoffeeScale::serviceLink() {
   auto* client = static_cast<NimBLEClient*>(_client);
   if (!client || !client->isConnected()) {
     uint32_t now = millis();
-    Serial.printf("[scale] LINK LOST after %.1fs up; last data %.1fs ago\n",
+    slog("[scale] LINK LOST after %.1fs up; last data %.1fs ago\n",
                   (now - s_linkUpMs) / 1000.0f, (now - s_lastNotifyMs) / 1000.0f);
     Serial.flush();
     dropConnection();
@@ -706,7 +728,7 @@ void CoffeeScale::serviceLink() {
     uint32_t now = millis();
     if (now - s_lastAliveLog >= 15000) {
       s_lastAliveLog = now;
-      Serial.printf("[scale] alive: up %.0fs, last data %.1fs ago, w=%.2f batt=%d%%\n",
+      slog("[scale] alive: up %.0fs, last data %.1fs ago, w=%.2f batt=%d%%\n",
                     (now - s_linkUpMs) / 1000.0f, (now - s_lastNotifyMs) / 1000.0f,
                     weight, battery);
       Serial.flush();
@@ -755,7 +777,7 @@ void CoffeeScale::dropConnection() {
     vTaskDelay(pdMS_TO_TICKS(100));
     NimBLEDevice::deleteClient(client);
   }
-  Serial.println("[scale] disconnected");
+  slog("[scale] disconnected");
   Serial.flush();
 }
 
@@ -816,7 +838,7 @@ void CoffeeScale::bookooDecode(const uint8_t* p, size_t len) {
     s_lastStandby = standby;
     // p[5] is the scale's display unit (0x01 ounce, 0x02 gram). The payload
     // weight is always grams regardless, so this is informational only.
-    Serial.printf("[scale] BooKoo auto-off now %u min (battery %d%%, display %s)\n",
+    slog("[scale] BooKoo auto-off now %u min (battery %d%%, display %s)\n",
                   (unsigned)standby, battery, p[5] == 0x01 ? "oz" : "g");
     Serial.flush();
   }

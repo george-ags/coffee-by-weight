@@ -100,6 +100,37 @@
 //  scale library, not here.)
 
 // ===========================================================================
+// 3b. WI-FI + LOG WEB PAGE
+// ===========================================================================
+// Credentials are entered on the device (gear -> Wi-Fi) and kept in NVS. Once
+// connected the log is served at http://<WIFI_HOSTNAME>.local/ (or the IP
+// shown on the Wi-Fi screen).
+#define WIFI_HOSTNAME          "grind-bw"
+#define WIFI_RETRY_MS          30000   // reconnect attempt interval while disconnected
+// POSIX TZ string for log timestamps (synced over NTP once Wi-Fi is up).
+// Israel shown; e.g. "UTC0", "CET-1CEST,M3.5.0,M10.5.0/3", "EST5EDT,M3.2.0,M11.1.0".
+#define LOG_TIMEZONE           "IST-2IDT,M3.4.4/26,M10.5.0"
+#define NTP_SERVER_1           "pool.ntp.org"
+#define NTP_SERVER_2           "time.google.com"
+
+// ===========================================================================
+// 3c. ON-FLASH LOG  (LittleFS on the 3.4 MB "spiffs" partition)
+// ===========================================================================
+// Lines are buffered in PSRAM and appended to /logs/current.log every
+// LOG_FLUSH_MS — never while the motor phase of a grind is running, since a
+// flash write stalls both cores for a few ms and would delay the motor cut.
+// current.log rolls over at LOG_FILE_BYTES or after LOG_FILE_HOURS of uptime;
+// closed files older than LOG_KEEP_HOURS are deleted (needs NTP time), and the
+// oldest are always deleted once the total passes LOG_TOTAL_BYTES.
+#define LOG_BUF_BYTES          (32 * 1024)
+#define LOG_FLUSH_MS            2000
+#define LOG_FILE_BYTES         (64 * 1024)
+#define LOG_FILE_HOURS          6
+#define LOG_KEEP_HOURS          48
+#define LOG_TOTAL_BYTES        (1024 * 1024)
+#define LOG_HEARTBEAT_MS       (10 * 60 * 1000)   // periodic uptime/heap/RSSI line
+
+// ===========================================================================
 // 4. AMOLED DISPLAY  (BOARD-SPECIFIC — *** VERIFY AGAINST WAVESHARE ***)
 // ===========================================================================
 // Waveshare ESP32-S3-Touch-AMOLED-1.64: 280 x 456 CO5300 QSPI panel.
