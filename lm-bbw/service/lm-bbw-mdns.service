@@ -1,0 +1,15 @@
+[Unit]
+Description=LM-BBW - publish the brew-bw.local mDNS name
+Requires=avahi-daemon.service
+After=avahi-daemon.service network-online.target
+Wants=network-online.target
+
+[Service]
+# Name to publish, without ".local"
+Environment=MDNS_ALIAS=brew-bw
+ExecStart=/bin/bash /opt/lm-bbw/bin/mdns-alias.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

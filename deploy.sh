@@ -45,8 +45,25 @@ if [ "$2" = "--install" ]; then
     if [ ! -f "/etc/default/$APP.env" ]; then
         sudo cp "$APP/service/$APP.env" /etc/default/
     fi
+    # Optional companion unit publishing a friendly mDNS name for the web UI
+    # (lm-bbw: http://brew-bw.local/). avahi-daemon ships with Raspberry Pi OS;
+    # avahi-publish comes from avahi-utils.
+    if [ -f "$APP/service/$APP-mdns.service" ]; then
+        if ! dpkg -s avahi-utils >/dev/null 2>&1; then
+            echo "Installing avahi-utils (mDNS alias)"
+            sudo apt-get install -y avahi-utils || echo "WARNING: avahi-utils not installed - the .local alias won't work, see README"
+        fi
+        sudo cp "$APP/service/$APP-mdns.service" /etc/systemd/system/
+    fi
+
     sudo systemctl daemon-reload
     sudo systemctl enable "$APP"
+    if [ -f "$APP/service/$APP-mdns.service" ]; then
+        sudo systemctl enable "$APP-mdns"
+    fi
 fi
+
+# Pick up script changes in the alias service, if it's installed
+sudo systemctl restart "$APP-mdns" 2>/dev/null || true
 
 sudo systemctl restart "$APP" 2>/dev/null && echo "Restarted $APP" || echo "Service $APP not installed yet (use --install)"

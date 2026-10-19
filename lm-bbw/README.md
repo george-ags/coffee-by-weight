@@ -204,7 +204,7 @@ cd coffee-by-weight
 ./deploy.sh lm-bbw --install
 ```
 
-`--install` copies the code (the `lm-bbw/` app plus `common/`) to `/opt/lm-bbw`, installs the systemd unit and the default env file, and enables + starts the service. It is only needed the first time.
+`--install` copies the code (the `lm-bbw/` app plus `common/`) to `/opt/lm-bbw`, installs the systemd unit and the default env file, sets up the `brew-bw.local` name (see [Web interface](#web-interface)), and enables + starts the service. It is only needed the first time.
 
 By default the software scans for any supported scale nearby and connects to the first one found, then remembers its address and reconnects on subsequent starts. To force a specific scale (recommended when more than one is in range), use the Bluetooth setup page — see [Web interface](#web-interface).
 
@@ -256,12 +256,32 @@ Settings are environment variables read at startup from `/etc/default/lm-bbw.env
 
 ## Web interface
 
-The controller serves a small web app on **port 80** (`http://<pi-address>/`):
+The controller serves a small web app on **port 80** at **`http://brew-bw.local/`** (or `http://<pi-address>/`):
 
 - **Shot history** — a gallery of saved shot images, newest first.
 - **Bluetooth scale setup** — the 📶 icon opens `/scan`. It shows the currently connected scale, lets you scan for nearby scales, and pin a specific one to use (others are then ignored). A scale that's already connected appears separately (it stops advertising once connected, so it won't show in the scan list), and unrecognized devices can be selected by address with a brand chosen from a dropdown.
 - **Configuration editor** — the gear icon (⚙️) opens `/config`, where every setting
 in the table above can be edited. Saving writes the env file and restarts the service automatically.
+
+**The `brew-bw.local` name.** `deploy.sh lm-bbw --install` installs a small
+companion service, `lm-bbw-mdns`, that publishes `brew-bw.local` through avahi
+in addition to the Pi's own `<hostname>.local`. The hostname is left alone, so
+SSH and anything else that uses it keep working. The service follows IP changes
+(DHCP, Wi-Fi ↔ Ethernet). To use a different name, edit `MDNS_ALIAS` in
+`/etc/systemd/system/lm-bbw-mdns.service`, then run
+`sudo systemctl daemon-reload && sudo systemctl restart lm-bbw-mdns`. On an
+existing install, re-run `./deploy.sh lm-bbw --install` once to add it; your env
+file is left as it is.
+
+If the name doesn't resolve:
+
+```bash
+systemctl status lm-bbw-mdns            # should say "Publishing brew-bw.local -> <ip>"
+avahi-resolve -n brew-bw.local          # resolve from the Pi itself
+```
+
+`.local` names work on macOS, iOS, Linux, Windows 10+ and recent Android. Some
+mesh or guest Wi-Fi networks block mDNS; in that case use the IP address.
 
 ---
 
