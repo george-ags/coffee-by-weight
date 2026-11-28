@@ -1,7 +1,7 @@
 #
-# Sample Crontab
+# Root Crontab
 #
-
 0 3 * * 0 /home/pi/bin/cleanup_old_files.sh /opt/lm-bbw/web 60 7 > /home/pi/bin/logs/cleanup_old_files.log 2>&1
-
+0 3 * * * /home/pi/bin/restore-wifi.sh >/dev/null 2>&1
+@reboot sleep 60 && /home/pi/bin/restore-wifi.sh >/dev/null 2>&1
 
