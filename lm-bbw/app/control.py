@@ -171,6 +171,11 @@ class ControlManager:
         # tracked shot weight starts at 0 regardless of whether/when the
         # hardware tare lands. See net_weight() / in_shot_window().
         self.shot_tare_offset: float = 0.0
+        # True only when the current shot started with the scale connected, so
+        # shot_tare_offset is a real baseline. A shot started without the scale
+        # has no zero reference: if the scale connects mid-shot its raw reading
+        # includes the cup, and must never be compared to the target.
+        self.shot_has_baseline: bool = False
 
         # Hardware-tare verification state (see update_tare_verification).
         self.tare_failed: bool = False          # read by the display
@@ -927,6 +932,7 @@ class ControlManager:
 
             # Priority to relay (coffee first), then tare.
             self.shot_timer_start = timer()
+            self.shot_has_baseline = False
             self.relay.on()
 
         if self.scale_is_connected_flag:
@@ -943,6 +949,7 @@ class ControlManager:
             #    display can flag it. (Per the vendor doc a BooKoo in automatic
             #    mode ignores the tare entirely, which this will surface.)
             self.shot_tare_offset = self._read_scale_weight()
+            self.shot_has_baseline = True
             self._do_tare()
             self.tare_failed = False
             self._tare_verify_active = True
@@ -1001,7 +1008,10 @@ def try_connect_scale(scale: Scale, mgr: ControlManager) -> bool:
             scale.connect()
 
             mgr.discovered_mac = None
-            return True
+            # connect() only starts the background attempt; the scale is not
+            # connected yet. Returning True here made the caller treat every
+            # retry as a live link (and the heartbeat report "connected").
+            return False
 
         return False
 

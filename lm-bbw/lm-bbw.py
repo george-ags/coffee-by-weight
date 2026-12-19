@@ -140,6 +140,12 @@ def check_target_disable_relay(scale: Scale, mgr: ControlManager):
     if mgr.shot_time_elapsed() < 1.5:
         return
 
+    # A shot started without the scale stays manual to the end, even if the
+    # scale connects part-way through: with no baseline the raw reading is the
+    # cup plus the coffee, which would trip the cutoff on the first sample.
+    if not mgr.shot_has_baseline:
+        return
+
     if mgr.relay_on() and mgr.net_weight(scale.weight) > mgr.current_memory().target_minus_overshoot():
         if mgr.shot_time_elapsed() >= SHOT_TIMEOUT_SECONDS:
             logging.info("Shot reached 60s timeout - disabling relay, skipping memory update")
@@ -200,6 +206,8 @@ def main():
 
     hb_last = timer()
     hb_iterations = 0
+    hb_logged_state = None   # what the last INFO heartbeat reported
+    hb_logged_rate = None
 
     while not stop:
         hb_iterations += 1
@@ -251,8 +259,8 @@ def main():
             last_sample_time = None
             last_weight = None
 
-        # Proof of life. Prints even while asleep or disconnected, so a gap in
-        # these lines means the loop stopped, not that nothing happened.
+        # Proof of life, checked every LOOP_HEARTBEAT_SECONDS. Printed at INFO
+        # only when the reported state changed; repeats are DEBUG.
         if LOOP_HEARTBEAT_SECONDS > 0:
             now = timer()
             hb_elapsed = now - hb_last
@@ -263,9 +271,23 @@ def main():
                 # button that "does nothing": a latched-low pin fires no edges.
                 stuck = mgr.stuck_buttons()
                 stuck_state = (", STUCK BUTTON LINES: %s" % stuck) if stuck else ""
-                logging.info("Alive: %.1f loops/s, scale %s, bank %s, %s%s"
-                             % (hb_iterations / hb_elapsed, scale_state,
-                                mgr.current_memory().name, state, stuck_state))
+                # Log at INFO once, then only when something changed: the scale
+                # link, the bank, the machine state, a stuck line, or a loop
+                # rate that moved by more than 30%. Unchanged heartbeats go to
+                # DEBUG so the journal is not filled with identical lines. The
+                # weight is deliberately not part of the comparison.
+                hb_rate = hb_iterations / hb_elapsed
+                hb_state = (is_connected, mgr.current_memory().name, state, stuck)
+                rate_moved = (hb_logged_rate is None
+                              or abs(hb_rate - hb_logged_rate) > 0.3 * hb_logged_rate)
+                changed = hb_state != hb_logged_state or rate_moved
+                logging.log(logging.INFO if changed else logging.DEBUG,
+                            "Alive: %.1f loops/s, scale %s, bank %s, %s%s"
+                            % (hb_rate, scale_state,
+                               mgr.current_memory().name, state, stuck_state))
+                if changed:
+                    hb_logged_state = hb_state
+                    hb_logged_rate = hb_rate
                 hb_last = now
                 hb_iterations = 0
 

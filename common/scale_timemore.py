@@ -284,9 +284,9 @@ def parse_frames(buffer: bytearray):
 # --- TIMEMORE SCALE CLASS ---
 
 # While the scale is off / out of range the connect loop retries every few
-# seconds. Log the first miss, then stay quiet until it reappears, emitting only
-# an occasional reminder at this interval (seconds) so a long outage still
-# leaves a breadcrumb without flooding the journal.
+# seconds. Log the first miss, then stay quiet until it reappears. A reminder
+# at this interval (seconds) is logged at DEBUG only, so a long outage does
+# not fill the journal.
 SEARCH_REMINDER_INTERVAL = 300.0
 
 
@@ -399,7 +399,7 @@ class TimemoreScale(object):
                                     "quietly until it reappears." % self.mac)
                     self._search_last_reminder = now
                 elif now - self._search_last_reminder >= SEARCH_REMINDER_INTERVAL:
-                    logging.info("Still searching for Timemore %s (%d attempts since it "
+                    logging.debug("Still searching for Timemore %s (%d attempts since it "
                                  "went missing)." % (self.mac, self._search_miss_count))
                     self._search_last_reminder = now
                 else:

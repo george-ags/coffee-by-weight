@@ -244,7 +244,7 @@ Settings are environment variables read at startup from `/etc/default/lm-bbw.env
 | `MEMORY_A_NAME` / `B` / `C` | *(blank)* | Optional label shown instead of `TARGET A/B/C` (e.g. `Espresso`) |
 | `MEMORY_A_COLOR` / `B` / `C` | `#ff0000` / `#00ff00` / `#0000ff` | Accent color per memory bank (the shipped env file overrides all three) |
 | `TIMER_TICK_SECONDS` | `0.1` | How often the on-screen brew timer redraws during a shot, independent of `REFRESH_RATE`; `0` disables |
-| `LOOP_HEARTBEAT_SECONDS` | `60` | How often the main loop logs an `Alive:` line; `0` disables |
+| `LOOP_HEARTBEAT_SECONDS` | `60` | How often the main loop checks whether to log an `Alive:` line (INFO once, then only on change; repeats at DEBUG); `0` disables |
 | `BUTTON_SLOW_WARN_SECONDS` | `0.5` | Warn when a button handler takes longer than this (it delays every other button) |
 | `BLE_CMD_SLOW_WARN_SECONDS` | `2.0` | Warn when a BLE command (tare) takes longer than this |
 | `BLE_CMD_QUEUE_DEPTH` | `4` | BLE commands allowed to queue behind a stuck one before further ones are dropped |
@@ -386,7 +386,8 @@ sudo journalctl | grep -E "System time advanced|Initial clock synchronization"
 If `Initial clock synchronization` lands hours after the boot, every entry
 before it is stamped with the *previous* shutdown's time, and the boot is not
 where the timestamps say it is. The `Alive:` lines from the main loop are the
-easiest way to tell a genuinely idle stretch from a hung one — they appear every
+easiest way to tell a genuinely idle stretch from a hung one. At INFO they
+appear only when the reported state changes; the debug log file has one every
 `LOOP_HEARTBEAT_SECONDS` regardless of what the clock says.
 
 ---
