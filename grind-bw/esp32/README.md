@@ -3,9 +3,8 @@
 Grind-by-weight controller for an espresso grinder, built on the
 **Waveshare ESP32-S3-Touch-AMOLED-1.64**. It connects to a Bluetooth coffee
 scale (Acaia, BooKoo or Timemore), shows the live weight on the touch screen,
-lets you
-dial in a target dose, and runs the grinder until the scale reaches that
-target.
+lets you dial in a target dose, and runs the grinder until the scale reaches
+that target.
 It can also grind on a fixed timer instead, for when you'd rather not use a scale.
 
 Status: **in development** — the firmware works end to end: display, touch,
@@ -219,6 +218,8 @@ shown on the Wi-Fi screen) from a computer or phone on the same network:
 | `/log?kb=64` | last 64 KB as text |
 | `/log` | the whole log, oldest first (`?dl=1` downloads it) |
 | `/file?name=…` | a single log file |
+
+The **Clear logs** button on the status page deletes all log files.
 
 There is no authentication, so keep it on a home network.
 
