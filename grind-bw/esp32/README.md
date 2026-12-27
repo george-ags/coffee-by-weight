@@ -9,7 +9,8 @@ It can also grind on a fixed timer instead, for when you'd rather not use a scal
 
 Status: **in development** — the firmware works end to end: display, touch,
 Bluetooth scale, and both weight- and time-based grinding. A printable screen
-mount for the Mignon is included.
+mount for the Mignon is included. For how the firmware works inside, see the
+[architecture overview](../../doc/grind-bw/GRIND-BW_Architecture.md).
 
 ## What it does
 

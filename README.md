@@ -17,7 +17,7 @@ Adds brew-by-weight to the La Marzocco Linea Micra: reads a Bluetooth scale, sho
 
 ### ⚙️ [GRIND-BW — Grind-by-Weight](./grind-bw/esp32/README.md)
 
-Grind-by-weight controller for a Eureka Mignon, built on a Waveshare ESP32-S3 board with a 1.64" touch screen. Grinds to a target dose from a Bluetooth scale (precise pulses, or a single self-learning run) or for a fixed time without one. Still in development, but working end to end. See the [full GRIND-BW README](./grind-bw/esp32/README.md) for wiring, flashing and tuning.
+Grind-by-weight controller for a Eureka Mignon, built on a Waveshare ESP32-S3 board with a 1.64" touch screen. Grinds to a target dose from a Bluetooth scale (precise pulses, or a single self-learning run) or for a fixed time without one. Still in development, but working end to end. See the [full GRIND-BW README](./grind-bw/esp32/README.md) for wiring, flashing and tuning, and the [architecture overview](./doc/grind-bw/GRIND-BW_Architecture.md).
 
 ## Repository layout
 
@@ -28,7 +28,7 @@ coffee-by-weight/
 │                      LCD drivers, fonts, images
 ├── doc/
 │   ├── lm-bbw/        LM-BBW docs: architecture, wiring photos, enclosure STLs, demo video
-│   ├── grind-bw/      GRIND-BW: original Raspberry Pi design (superseded by the ESP32 version)
+│   ├── grind-bw/      GRIND-BW docs: architecture
 │   └── BT_Scales/     Bluetooth scale protocol specs (Acaia, BooKoo Ultra/Mini, Timemore)
 ├── lm-bbw/            espresso controller: entry point, app modules, service files, web assets
 ├── grind-bw/esp32/    grinder controller: ESP32-S3 firmware (PlatformIO), wiring, printable mount

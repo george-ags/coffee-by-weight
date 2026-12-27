@@ -65,48 +65,60 @@ flowchart TB
 
 **Thread/process legend**
 
-- **Main loop** orchestrates everything at `REFRESH_RATE` (code default 0.1 s; the shipped env file uses 0.3 s): checks sleep, keeps the scale connected, evaluates the target cutoff, and pushes a `DisplayData` snapshot onto the queue. Every `LOOP_HEARTBEAT_SECONDS` it logs an `Alive:` line with the achieved loop rate, so a stalled loop is distinguishable from a quiet machine.
+- **Main loop** orchestrates everything at `REFRESH_RATE` (code default 0.1 s; the shipped env file uses 0.3 s): checks sleep, keeps the scale connected, enforces the 60 s limit, evaluates the target cutoff, and pushes a `DisplayData` snapshot onto the queue. Every `LOOP_HEARTBEAT_SECONDS` it produces an `Alive:` line with the achieved loop rate, logged at INFO when something changed and at DEBUG otherwise.
 - **Watchdog thread** polls the paddle to start/stop shots and enforces the debounce + release latch (the emergency stop path).
 - **BLE scan thread** searches for a supported scale, classifies it by vendor, and hands it to the main thread to connect. Every BLE scan (discovery, the web scan, and each driver's connect-scan) is serialized through one lock in `common/ble.py` so the adapter is never scanned by two paths at once.
 - **Button callbacks** all arrive on **one** gpiozero dispatch thread, so a handler that blocks takes every button down with it while polled inputs (the paddle watchdog, the scale-connect switch) keep working. Each callback is wrapped to log its entry and exit, flag slow handlers, and contain exceptions.
 - **BLE command worker** runs anything that writes to the scale (currently the tare), because a `write_command()` can block inside BlueZ for an unbounded time and must never do so on the callback thread. Its queue is bounded: if a command is stuck, further ones are dropped with a warning instead of queueing.
-- **Scale wrapper** (`scales.py`) holds the active vendor driver (`scale_acaia`, `scale_bookoo` or `scale_timemore`) behind a common interface; the driver's connect / heartbeat / notify threads update `weight`/`battery` asynchronously. Each connection is a **session**: `connect()` mints a fresh stop event and passes it to those threads, so a thread left over from a previous session exits instead of adopting the new connection, and all writes are serialized by a per-scale lock.
+- **Scale wrapper** (`scales.py`) holds the active vendor driver (`scale_acaia`, `scale_bookoo` or `scale_timemore`) behind a common interface; the driver's connect / heartbeat / notify threads update `weight`/`battery` asynchronously. `connected` means the link is up; `ready` means a real weight has also arrived since. Both `ready` and the old weight are cleared on each new connection. Each connection is a **session**: `connect()` mints a fresh stop event and passes it to those threads, so a thread left over from a previous session exits instead of adopting the new connection, and all writes are serialized by a per-scale lock.
 - **Display process** is fully separate; it drains the queue to the latest frame and only redraws when the picture actually changes.
 
 ---
 
-## 2. Shot lifecycle (gravimetric)
+## 2. Shot lifecycle
+
+A shot's mode is decided once, just before the relay turns on, and never changes during the shot. It runs **by weight** only if the scale was `ready`: connected, with a real weight received on this connection. Otherwise it is **manual** to the end, even if the scale becomes ready partway through, because with no starting weight the cup would be counted as coffee.
 
 ```mermaid
 flowchart TD
-    A["Paddle moved ON"] --> B{"Ready latch or<br/>release-required block?"}
-    B -->|"blocked"| A
-    B -->|"ok"| C["_start_shot()<br/>relay ON, start timer,<br/>auto-tare, clear ready latch"]
-    C --> D["Main loop watches weight"]
+    A["Paddle closed"] --> B{"already running, or paddle<br/>not released since auto-stop?"}
+    B -->|"yes"| X["ignored"]
+    B -->|"no"| R{"scale ready?"}
+    R -->|"yes"| C["BY WEIGHT<br/>current weight = zero<br/>relay ON, start timer, tare"]
+    R -->|"no"| M["MANUAL<br/>relay ON, start timer<br/>MANUAL MODE screen"]
 
-    D --> E{"weight ><br/>target - overshoot?"}
-    E -->|"no"| F{"paddle still ON?"}
-    F -->|"yes"| D
-    F -->|"no (confirmed ~160ms)"| STOP["Watchdog: disable relay<br/>(manual stop)"]
+    C --> D{"while pouring"}
+    M --> N{"while pouring"}
 
-    E -->|"yes"| G{"elapsed >= 60s<br/>(SHOT_TIMEOUT)?"}
-    G -->|"yes"| H["disable relay<br/>skip learning, no image save<br/>show flashing warning"]
-    G -->|"no"| I["disable relay"]
-    I --> J{"shot >= 10s<br/>(MIN_GOOD_SHOT)?"}
-    J -->|"no"| K["discard:<br/>no learning, no save"]
-    J -->|"yes"| L["wait 3s for drip-out<br/>update overshoot (EMA)<br/>image_needs_save = true"]
-    L --> M["Display draws + saves<br/>shot image (Shot History)"]
+    D -->|"weight > target - overshoot"| I["relay OFF"]
+    D -->|"paddle open (~160 ms)"| P["relay OFF<br/>no learning, no saved image"]
+    D -->|"60 s"| H["relay OFF, warning icon<br/>no learning, no saved image"]
+    D -->|"scale lost"| O["EMERGENCY STOP<br/>relay OFF"]
 
-    D --> N{"scale lost mid-shot?"}
-    N -->|"started gravimetric"| O["EMERGENCY STOP<br/>disable relay"]
+    N -->|"paddle open (~160 ms)"| Q["relay OFF<br/>final time shown for 20 s"]
+    N -->|"60 s"| Q
+
+    I --> J{"at least 10 s long?"}
+    J -->|"no"| K["no learning, no saved image"]
+    J -->|"yes"| L["wait for drip-out"]
+    L --> T{"within 1 g of target?"}
+    T -->|"no"| K
+    T -->|"yes"| U["update overshoot<br/>save shot image"]
 ```
 
-**Key thresholds** (in `lm-bbw.py` / `control.py`):
+**Key rules and thresholds** (in `lm-bbw.py` / `control.py`):
 
-- `target_minus_overshoot()` — cut point = target minus the learned drip-out margin.
-- `SHOT_TIMEOUT_SECONDS = 60` — hard cap; stops the relay, skips learning, flags the warning.
+- `shot_has_baseline` holds the mode. It is set under the relay lock before the relay turns on, so the main loop never sees a running shot with the previous shot's mode.
+- `target_minus_overshoot()` — cut point = target minus the learned drip-out margin. It is not checked in the first 1.5 s.
+- `SHOT_TIMEOUT_SECONDS = 60` — hard limit on **every** shot (`check_shot_timeout()`), checked before the weight cutoff and whether or not a scale is connected.
 - `MIN_GOOD_SHOT_DURATION = 10` — shorter shots don't update the learned overshoot.
-- Overshoot learning is an EMA: `overshoot += alpha * (final_weight - target)`, clamped to a sane range.
+- `OFF_TARGET_REJECT_GRAMS` (default 1.0) — shots this far off are neither learned from nor saved.
+- Overshoot learning is an EMA: `overshoot += alpha * (final_weight - target)`, clamped to 0–5 g. Drip-out wait is `DRIP_OUT_WINDOW` + 0.8 s, at least 3 s.
+- After an automatic stop the paddle must be opened before another shot can start.
+
+**Tare.** The weight at the start of the shot is used as zero immediately, so accuracy doesn't depend on the scale's own tare. The tare is still sent; once the scale reads about zero, that reading becomes the new zero. If it hasn't within `TARE_VERIFY_TIMEOUT`, the screen shows `TARE?` and the shot continues on the starting weight.
+
+**Shot timer.** It runs from relay on to relay off, on a clock that NTP can't change. Reconnect attempts take the relay lock before resetting it, so they can't clear the timer of a shot that is just starting. The 60 s limit depends on this timer.
 
 ---
 
@@ -116,26 +128,39 @@ What the LCD shows, and the transitions between states. The render loop applies 
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Logo: scale connected
+    [*] --> Dark
+    Dark --> Connecting: scale link up
+    Connecting --> Logo: first weight received
     Logo --> LiveShot: paddle ON
-    LiveShot --> DripOut: relay OFF (shot stop)
-    LiveShot --> Warning: 60s timeout reached
+    LiveShot --> DripOut: relay OFF
+    LiveShot --> Warning: 60 s limit
+    LiveShot --> Dark: scale lost
     DripOut --> Summary: drip-out window ends
-    Summary --> LiveShot: paddle ON (next shot)
+    Summary --> LiveShot: paddle ON
     Summary --> Logo: idle > READY_SCREEN_TIMEOUT
-    Warning --> Logo: idle > READY_SCREEN_TIMEOUT
-    Logo --> Sleep: idle > IDLE_TIMEOUT
-    Summary --> Sleep: idle > IDLE_TIMEOUT
-    Warning --> Sleep: idle > IDLE_TIMEOUT
-    Sleep --> Logo: scale reconnect (fresh screen)
+    Warning --> LiveShot: paddle ON
+    Logo --> Dark: idle > IDLE_TIMEOUT, or scale lost
+    Summary --> Dark: idle > IDLE_TIMEOUT, or scale lost
+    Warning --> Dark: idle > IDLE_TIMEOUT, or scale lost
+    Dark --> Manual: paddle ON
+    Connecting --> Manual: paddle ON
+    Manual --> ManualResult: relay OFF
+    ManualResult --> Manual: paddle ON, scale not ready
+    ManualResult --> LiveShot: paddle ON, scale ready
+    ManualResult --> Logo: 20 s, scale ready
+    ManualResult --> Connecting: 20 s, linked but no weight
+    ManualResult --> Dark: 20 s, no scale
 ```
 
 **Notes**
 
+- **Dark** = backlight off. The main loop sends frames only while a scale is connected or a manual shot is on screen, and the display turns off after 2 s without one. After `IDLE_TIMEOUT` (default 300 s) the scale is disconnected on purpose, which leads here.
+- **Connecting** shows `Connecting...` and `--` for the weight. A shot started now would be manual.
 - **Logo** is the LM lion screen (also the "ready" state). After a shot it returns here once `READY_SCREEN_TIMEOUT` (default 180 s) of inactivity passes — and it is **latched**: weight wiggle or button presses won't revert it; only the next shot start does.
+- **Manual** shows a `MANUAL MODE` banner, a large timer and "Stop with the paddle", even with no scale. There is no flow graph, because its time axis would not match the timer if the scale joined partway through. **ManualResult** keeps the final time up for `MANUAL_RESULT_SECONDS` (20 s) and says whether the scale is ready.
+- **Warning** is a flashing icon over the graph. It stays, even over the logo, until the next shot or until the screen goes dark. A manual shot shows "Time limit reached" instead.
 - **DripOut** keeps the graph and weight updating for `DRIP_OUT_WINDOW` (default 3.5 s); the cup/avg summary line is hidden until the window closes (but it is force-shown on the saved snapshot).
-- **Sleep** = screen off + scale disconnected, after `IDLE_TIMEOUT` (default 300 s, longer than the ready-screen timeout). Reconnect wakes to a clean Logo screen.
-- **LiveShot** redraws on every frame from the main loop, and additionally self-ticks every `TIMER_TICK_SECONDS` (default 0.1 s) so the brew timer advances smoothly even though frames arrive at the slower `REFRESH_RATE`. A tick reuses the last frame with only the elapsed time advanced, so nothing else on screen — graph, weight, smoothing — is affected. Ticking stops when the paddle opens, and gives up (with a warning) if no real frame arrives for 2 s. All display timing uses `time.monotonic()`, so an NTP clock step can't expire the drip-out window or freeze the warning flash mid-shot.
+- **LiveShot** and **Manual** redraw on every frame from the main loop, and additionally self-tick every `TIMER_TICK_SECONDS` (default 0.1 s) so the brew timer advances smoothly even though frames arrive at the slower `REFRESH_RATE`. A tick reuses the last frame with only the elapsed time advanced, so nothing else on screen — graph, weight, smoothing — is affected. Each frame carries the time it was measured, so queueing delay doesn't make the timer lag or step backwards. Ticking stops when the relay turns off, and gives up (with a warning) if no real frame arrives for 2 s. All display timing uses `time.monotonic()`, so an NTP clock step can't expire the drip-out window or freeze the warning flash mid-shot.
 - Each finished shot logs one `Shot render:` line with the frame count, average and worst render time against the tick budget — the measurement that says whether this hardware can actually sustain the configured tick rate.
 
 ---
@@ -160,7 +185,7 @@ flowchart LR
 
 ## File map
 
-Paths are relative to the `coffee-by-weight` repo root. `common/` is the shared package (also used by other apps such as grind-bw); on a deployed Pi it is copied into `/opt/lm-bbw/` next to `app/` by `deploy.sh`.
+Paths are relative to the `coffee-by-weight` repo root. `common/` is the shared package for Raspberry Pi apps (GRIND-BW runs on an ESP32 and has its own driver); on a deployed Pi it is copied into `/opt/lm-bbw/` next to `app/` by `deploy.sh`.
 
 | File | Role |
 |------|------|
@@ -176,3 +201,5 @@ Paths are relative to the `coffee-by-weight` repo root. `common/` is the shared 
 | `common/lcd/` | WaveShare SPI LCD drivers |
 | `lm-bbw/service/lm-bbw.service` | systemd unit |
 | `lm-bbw/service/lm-bbw.env` | default configuration |
+| `lm-bbw/service/lm-bbw-mdns.service`, `lm-bbw/bin/mdns-alias.sh` | publish the `brew-bw.local` name |
+| `lm-bbw/bin/restore-wifi.sh`, `cleanup_old_files.sh`, `crontab.txt` | optional maintenance scripts, run from root's crontab |
