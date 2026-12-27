@@ -86,7 +86,10 @@ void loop() {
   lv_timer_handler();
 
   // Run the grind state machine against the freshest weight + link status.
-  g_grinder.update(g_scale.weight, g_scale.connected);
+  // Read the timestamp first: if a reading lands in between, it only looks
+  // older than it is.
+  uint32_t weightMs = g_scale.weightMs;
+  g_grinder.update(g_scale.weight, g_scale.connected, weightMs);
 
   // Keep flash (log writes) and the radio (Wi-Fi reconnects/scans) quiet while
   // the motor phases run — both could delay the cut.

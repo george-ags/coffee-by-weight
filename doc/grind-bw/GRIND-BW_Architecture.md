@@ -45,7 +45,7 @@ flowchart TB
 ```
 
 - **Main loop** runs LVGL, then the grind state machine against the latest weight, then Wi-Fi upkeep and the screen refresh, with a 5 ms pause per pass.
-- **BLE task** owns the scale connection. It publishes `weight`, `battery` and `connected` as simple volatile values that the main loop reads.
+- **BLE task** owns the scale connection. It publishes `weight`, `weightMs` (when that weight arrived), `battery` and `connected` as simple volatile values that the main loop reads.
 - **Log flusher** writes lines buffered in PSRAM to flash every 2 s.
 - **Web task** serves the logs. It starts the first time Wi-Fi gets an address.
 
@@ -58,7 +58,7 @@ flowchart TB
 ```mermaid
 stateDiagram-v2
     [*] --> IDLE: boot, motor pin LOW
-    IDLE --> TARING: start (weight modes, scale connected)
+    IDLE --> TARING: start (weight modes, scale sending)
     IDLE --> GRINDING: start (Time mode)
     TARING --> GRINDING: after 1 s, motor ON
     GRINDING --> SETTLING: cut point reached, motor OFF
@@ -72,7 +72,7 @@ stateDiagram-v2
 The motor runs only in `GRINDING` and `PULSING`. Three exits apply on top of the diagram:
 
 - **User stop:** motor off, back to `IDLE`, from any phase of a grind.
-- **Scale lost** (weight modes): motor off, back to `IDLE`.
+- **Scale lost** (weight modes): the link drops, or no weight arrives for `SCALE_STALE_MS` (2 s). Motor off, back to `IDLE`, and the screen shows "stopped: scale lost" until the next start.
 - **Timeout:** `MAX_GRIND_SECONDS` (40 s) after the motor first starts, motor off, then `DONE` marked as timed out.
 
 ### The three modes
@@ -125,8 +125,7 @@ flowchart TD
 
 - Once a scale is chosen, the firmware never switches to another on its own. The choice is saved as soon as it is made, not when it first connects.
 - `connected` is set only after the brand-specific setup succeeds, and the weight is cleared on every disconnect, so an old reading is never carried into a new connection.
-- **A dropped link can take up to about 6 s to be noticed** (the BLE supervision timeout, set long to avoid false drops). The scale-lost stop inherits that delay.
-- **Weight freshness isn't checked during a grind.** If the link stays up but the scale stops sending, the motor runs until the 40 s timeout or a manual stop.
+- **`connected` doesn't mean the weight is current.** A dropped link can take up to about 6 s to be noticed (the BLE supervision timeout, set long to avoid false drops), and a scale can stop sending while the link stays up. So a grind goes by `weightMs`: it can't start until a weight has arrived on this connection, and it stops after 2 s without one.
 
 ---
 
@@ -135,8 +134,8 @@ flowchart TD
 | Situation | Protection |
 |-----------|------------|
 | Reset or power-up | Motor pin is driven LOW first, before the display, Bluetooth or Wi-Fi start |
-| Start without a scale (weight modes) | Start button is disabled, and `start()` refuses |
-| Scale disconnects mid-grind (weight modes) | Motor off (see the detection delay above) |
+| Start without a scale, or before its first weight (weight modes) | Start button is disabled, and `start()` refuses |
+| Scale disconnects or stops sending mid-grind (weight modes) | Motor off within about 2 s |
 | Target never reached | 40 s limit |
 | Target or mode changed mid-grind | Ignored unless idle |
 

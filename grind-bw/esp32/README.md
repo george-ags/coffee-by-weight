@@ -39,8 +39,10 @@ mount for the Mignon is included. For how the firmware works inside, see the
   motor is running; a finished grind flashes it green with "HERE YOU GO" and
   holds the final dose on screen for 10 s.
 - Safety in the UI: − / + are locked while a grind is running, and the start
-  circle is disabled in the weight modes until a scale is connected. If the
-  scale drops mid-grind the motor is cut immediately ("SCALE LOST" on serial).
+  circle is disabled in the weight modes until a scale is connected and sending
+  weights. If the
+  scale drops mid-grind, or stays connected but sends no weight for 2 s, the
+  motor is cut and the screen shows "stopped: scale lost".
 - Remembers the chosen scale and locks to it; the scale and the grind mode are
   changed from the on-screen settings gear.
 
@@ -230,7 +232,7 @@ is up, `+uptime` before that) and also echoed to the serial monitor:
 - `===` boot banner with boot count and **reset reason** (power-on, PANIC, WDT, BROWNOUT, …)
 - `[touch]` raw press/release with coordinates — shows taps the UI didn't act on
 - `[ui]` every button: START/STOP, +/- with the new target, mode changes, settings/Wi-Fi screens, scale picks
-- `[grind]` tare, cut points, pulses, learned offset, final dose + error, aborts, SCALE LOST, TIMEOUT
+- `[grind]` tare, cut points, pulses, learned offset, final dose + error, aborts, SCALE LOST, NO SCALE DATA, TIMEOUT
 - `[scale]` BLE connect/disconnect, service discovery, link-loss timing
 - `[wifi]` connects, IP, disconnect reason codes, NTP sync
 - `[sys]` every 10 minutes: uptime, free heap, scale/Wi-Fi state
@@ -271,7 +273,8 @@ Most knobs are at the top of [`firmware/src/config.h`](firmware/src/config.h)
   correction): `PULSE_SETTLE_MIN_MS` (minimum wait), `SETTLE_STABLE_DELTA_G` /
   `SETTLE_STABLE_HOLD_MS` (how still, for how long, counts as settled), and
   `SETTLE_MAX_MS` (give up waiting and use the reading anyway).
-- Timing/safety: `PRE_GRIND_TARE_MS`, `MAX_GRIND_SECONDS`, `MAX_FINE_PULSES`,
+- Timing/safety: `PRE_GRIND_TARE_MS`, `MAX_GRIND_SECONDS`, `SCALE_STALE_MS`
+  (stop when no weight arrives for this long, default 2000), `MAX_FINE_PULSES`,
   `DONE_HOLD_MS` (how long the green result stays up before returning to idle).
 - BooKoo idle power-off: `BOOKOO_AUTO_OFF_MIN` in
   [`firmware/lib/scale/scale.cpp`](firmware/lib/scale/scale.cpp) — not in

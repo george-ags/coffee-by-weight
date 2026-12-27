@@ -30,6 +30,10 @@ class CoffeeScale {
   volatile bool  connected = false;
   volatile float weight    = 0.0f;   // grams
   volatile int   battery   = 0;      // percent
+  // millis() of the last weight reading on this connection; 0 = none yet. The
+  // link can stay up after the scale stops sending, so `connected` alone does
+  // not mean `weight` is current.
+  volatile uint32_t weightMs = 0;
   Vendor         vendor    = Vendor::NONE;
 
   // Start the BLE stack and the background connection task. Pass the last
@@ -63,6 +67,7 @@ class CoffeeScale {
 
   // Called internally by the BLE task — public only so the C-style NimBLE
   // callbacks can reach them.
+  void _setWeight(float g);
   void _onNotify(const uint8_t* data, size_t len);
   void _bleTask();
 

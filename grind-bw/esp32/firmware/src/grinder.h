@@ -26,7 +26,8 @@ class Grinder {
   void start();                 // tare + run (no-op unless idle and scale connected)
   void stop();                  // user abort -> motor off, idle
 
-  void update(float weight, bool scaleConnected);   // call every loop
+  // Call every loop. weightMs = millis() of the last weight reading (0 = none).
+  void update(float weight, bool scaleConnected, uint32_t weightMs);
 
   GrindState state() const { return _state; }
   GrindMode  mode()  const { return _mode; }
@@ -38,6 +39,7 @@ class Grinder {
   float finalWeight() const { return _finalWeight; }
   float learnedOffset() const { return _learnedOffset; }   // learn-mode cut offset (g)
   bool  timedOut()    const { return _timedOut; }
+  bool  scaleFault()  const { return _scaleFault; }   // last grind was stopped by a scale problem
   float elapsed()     const;    // seconds since the motor first started (0 if idle)
 
   void  adjustTarget(int dir);   // +/- button (dir = +1 / -1); nudges the active target
@@ -50,6 +52,7 @@ class Grinder {
   float _targetTime  = 0;        // seconds
   float _finalWeight = 0;
   bool  _timedOut    = false;
+  bool  _scaleFault  = false;
   float _learnedOffset = 0.8f;   // learn-mode cut offset; real default/NVS value set in begin()
 
   uint32_t _startMs       = 0;   // motor-on (coarse) — the overall grind clock

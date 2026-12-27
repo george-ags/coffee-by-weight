@@ -84,6 +84,13 @@
 // never reached, the motor is cut and the grind is marked timed-out.
 #define MAX_GRIND_SECONDS      40.0f
 
+// Safety (weight modes): stop if no weight reading has arrived for this long
+// during a grind, even if the Bluetooth link still looks up. Scales send about
+// 10 readings a second. Also catches a lost link sooner than Bluetooth itself,
+// which can take ~6 s. Lower = less overshoot when the scale dies, but more
+// risk of a false stop on a brief radio hiccup.
+#define SCALE_STALE_MS          2000
+
 // How long the DONE result (green flash + "HERE YOU GO") is shown before idle.
 #define DONE_HOLD_MS           10000
 

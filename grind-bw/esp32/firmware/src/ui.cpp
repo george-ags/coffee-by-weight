@@ -600,6 +600,7 @@ void ui_update() {
   GrindState st   = g_grinder.state();
   GrindMode  mode = g_grinder.mode();
   bool       conn = g_scale.connected;
+  bool       ready = conn && g_scale.weightMs != 0;   // linked and sending weights
 
   // top readout + unit + middle target depend on the mode
   if (mode == GrindMode::TIME) {
@@ -637,7 +638,7 @@ void ui_update() {
     lv_obj_set_style_bg_color(btn_start, COL_RED, 0);
     lv_obj_clear_state(btn_minus, LV_STATE_DISABLED);
     lv_obj_clear_state(btn_plus,  LV_STATE_DISABLED);
-    if (mode == GrindMode::TIME || conn) lv_obj_clear_state(btn_start, LV_STATE_DISABLED);
+    if (mode == GrindMode::TIME || ready) lv_obj_clear_state(btn_start, LV_STATE_DISABLED);
     else                                 lv_obj_add_state(btn_start, LV_STATE_DISABLED);
   }
 
@@ -697,8 +698,12 @@ void ui_update() {
   } else if (st == GrindState::DONE) {   // timed out (failure)
     char m[48]; snprintf(m, sizeof(m), "timed out at %.1f g", g_grinder.finalWeight());
     lv_label_set_text(lbl_msg, m);
+  } else if (g_grinder.scaleFault()) {   // stays until the next start
+    lv_obj_set_style_text_color(lbl_msg, COL_RED, 0);
+    lv_label_set_text(lbl_msg, "stopped: scale lost");
   } else {
-    lv_label_set_text(lbl_msg, conn ? "ready - tap to grind" : "scanning for scale...");
+    lv_label_set_text(lbl_msg, ready ? "ready - tap to grind"
+                             : conn  ? "waiting for weight..." : "scanning for scale...");
   }
 
   // live-refresh the picker if a new scan completed while it's open

@@ -410,6 +410,10 @@ bool CoffeeScale::scanAndConnect() {
                 (unsigned)client->getMTU());
   Serial.flush();
 
+  // A late notification from the previous link must not count for this one.
+  weight = 0.0f;
+  weightMs = 0;
+
   bool ok;
   switch (vendor) {
     case Vendor::BOOKOO:   ok = setupBookoo();   break;
@@ -764,6 +768,7 @@ void CoffeeScale::serviceLink() {
 void CoffeeScale::dropConnection() {
   connected = false;
   weight = 0.0f;
+  weightMs = 0;
   auto* client = static_cast<NimBLEClient*>(_client);
   // Null the handles first: nothing else may touch the client while it tears down.
   _client = _writeChar = _notifyChar = nullptr;
@@ -795,6 +800,11 @@ void CoffeeScale::tare() {
 }
 
 // ---- notification dispatch -------------------------------------------------
+void CoffeeScale::_setWeight(float g) {
+  weight   = g;
+  weightMs = millis();      // after the weight: a fresh stamp implies a fresh value
+}
+
 void CoffeeScale::_onNotify(const uint8_t* data, size_t len) {
   if      (vendor == Vendor::BOOKOO)   bookooDecode(data, len);
   else if (vendor == Vendor::TIMEMORE) timemoreDecode(data, len);
@@ -824,7 +834,7 @@ void CoffeeScale::bookooDecode(const uint8_t* p, size_t len) {
   uint32_t raw = ((uint32_t)p[7] << 16) | ((uint32_t)p[8] << 8) | p[9];
   float w = raw / 100.0f;
   if (p[6] == 0x2D || (p[6] & 0x80)) w = -w;          // sign byte
-  weight = w;
+  _setWeight(w);
   int b = p[13];                                      // battery %
   battery = b < 0 ? 0 : (b > 100 ? 100 : b);
 
@@ -873,9 +883,9 @@ void CoffeeScale::acaiaFeed(const uint8_t* data, size_t len) {
       const uint8_t* pl = &buf[start + 5];
       size_t pn = msgEnd - (start + 5);
       if (msgType == 5) {
-        weight = acaiaDecodeWeight(pl, pn);
+        _setWeight(acaiaDecodeWeight(pl, pn));
       } else if (msgType == 11 && pn >= 3 && pl[2] == 5) {
-        weight = acaiaDecodeWeight(pl + 3, pn - 3);
+        _setWeight(acaiaDecodeWeight(pl + 3, pn - 3));
       }
     } else if (cmd == 8) {                             // settings (battery/units)
       const uint8_t* s = &buf[start + 3];
@@ -924,7 +934,7 @@ void CoffeeScale::timemoreDecode(const uint8_t* p, size_t len) {
       // grind loop only ever reads `weight`.
       int32_t raw = (int32_t)(((uint32_t)d[0] << 24) | ((uint32_t)d[1] << 16) |
                               ((uint32_t)d[2] << 8)  |  (uint32_t)d[3]);
-      weight = raw / TIMEMORE_WEIGHT_DIV;
+      _setWeight(raw / TIMEMORE_WEIGHT_DIV);
     } else if (cmd == TM_CMD_BATT && plen >= 2) {
       int b = d[1];                             // payload: [bars][percent]
       battery = b < 0 ? 0 : (b > 100 ? 100 : b);

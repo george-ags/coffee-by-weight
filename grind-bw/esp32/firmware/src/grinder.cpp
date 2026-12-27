@@ -66,6 +66,7 @@ void Grinder::adjustTarget(int dir) {
 void Grinder::start() {
   if (_state != GrindState::IDLE) return;
   _timedOut    = false;
+  _scaleFault  = false;
   _finalWeight = 0;
   _pulseCount  = 0;
   _lastGain    = 0;
@@ -80,6 +81,10 @@ void Grinder::start() {
   } else {
     if (!g_scale.connected) {                  // weight mode needs a scale
       applog("[grind] start ignored: scale not connected");
+      return;
+    }
+    if (g_scale.weightMs == 0) {               // linked, but nothing received yet
+      applog("[grind] start ignored: no weight from the scale yet");
       return;
     }
     g_scale.tare();                            // count only the dose
@@ -127,7 +132,7 @@ void Grinder::finish(float weight, bool timedOut) {
   _state       = GrindState::DONE;
 }
 
-void Grinder::update(float weight, bool scaleConnected) {
+void Grinder::update(float weight, bool scaleConnected, uint32_t weightMs) {
   // Global safety for any phase with the motor potentially running.
   bool active = (_state == GrindState::GRINDING ||
                  _state == GrindState::SETTLING ||
@@ -136,8 +141,26 @@ void Grinder::update(float weight, bool scaleConnected) {
     if (_mode == GrindMode::WEIGHT && !scaleConnected) {   // weight mode can't run blind
       motor(false);
       applog("[grind] SCALE LOST - emergency stop");
+      _scaleFault = true;
       _state = GrindState::IDLE;
       return;
+    }
+    if (_mode == GrindMode::WEIGHT) {
+      // Link up but no readings: `weight` is frozen, so the target would never
+      // be reached. Counted from motor start at the earliest, so a reading that
+      // was already old when the motor came on gets the full allowance.
+      uint32_t now   = millis();
+      uint32_t age   = now - weightMs;
+      uint32_t sinceStart = now - _startMs;
+      uint32_t quiet = age < sinceStart ? age : sinceStart;
+      if (quiet >= (uint32_t)SCALE_STALE_MS) {
+        motor(false);
+        applog("[grind] NO SCALE DATA for %lu ms - emergency stop at %.2f g",
+               (unsigned long)quiet, weight);
+        _scaleFault = true;
+        _state = GrindState::IDLE;
+        return;
+      }
     }
     if ((millis() - _startMs) >= (uint32_t)(MAX_GRIND_SECONDS * 1000)) {
       applog("[grind] TIMEOUT");
@@ -151,6 +174,7 @@ void Grinder::update(float weight, bool scaleConnected) {
       motor(false);
       if (!scaleConnected) {
         applog("[grind] scale lost while taring - cancelled");
+        _scaleFault = true;
         _state = GrindState::IDLE;
         return;
       }
