@@ -210,6 +210,9 @@ class BookooScale(object):
     def __init__(self, mac=None):
         self.mac = mac
         self.connected = False
+        # connected = the BLE link is up. ready = this connection has also
+        # delivered a real weight; until then `weight` means nothing.
+        self.ready = False
         self.weight = 0.0
         self.battery = 0
         self.units = 'grams'
@@ -321,6 +324,9 @@ class BookooScale(object):
                 return
 
             logging.info(f"Connected to BooKoo {self.mac}")
+            # Drop the previous connection's reading before announcing the link.
+            self.ready = False
+            self.weight = 0.0
             self.connected = True
             time.sleep(1.0)  # let services settle
 
@@ -402,6 +408,9 @@ class BookooScale(object):
         if not info.get("checksum_ok", True):
             logging.debug("BooKoo packet checksum mismatch (using anyway)")
         self.weight = info["weight"]
+        if self.connected and not self.ready:
+            self.ready = True
+            logging.info("BooKoo ready: first weight %.1f g" % self.weight)
         self.units = info["units"]
         self.battery = info["battery"]
 
@@ -446,6 +455,7 @@ class BookooScale(object):
     def disconnect(self):
         logging.info("Disconnecting BooKoo...")
         self.connected = False
+        self.ready = False
         self._stop_event.set()
 
         if self._peripheral:

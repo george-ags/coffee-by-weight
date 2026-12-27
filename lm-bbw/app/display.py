@@ -456,7 +456,7 @@ class DisplayData:
     def __init__(self, weight: float, sample_rate: float, memory, flow_data: list, battery: int,
                  paddle_on: bool, shot_time_elapsed: float, save_image: bool = False,
                  flow_smooth_factor: int = 10, timeout_stop: bool = False, force_ready: bool = False,
-                 vendor: str = None, tare_failed: bool = False):
+                 vendor: str = None, tare_failed: bool = False, connecting: bool = False):
         self.weight = weight
         self.sample_rate = sample_rate
         self.memory = memory
@@ -474,6 +474,8 @@ class DisplayData:
         self.vendor = vendor
         # True when the hardware tare could not be confirmed for this shot.
         self.tare_failed = tare_failed
+        # True while the scale is linked but has not sent a weight yet.
+        self.connecting = connecting
 
     def flow_rate_display_curve(self) -> list:
         """
@@ -900,6 +902,8 @@ class Display:
                     getattr(data, 'vendor', None),
                     # Tare-failure indicator visibility.
                     getattr(data, 'tare_failed', False),
+                    # "Connecting..." -> Ready, even if the first weight is 0.0.
+                    data.connecting,
                 )
 
                 if animating or just_woke or data.save_image or render_sig != self.last_render_sig:
@@ -1021,7 +1025,7 @@ def draw_frame(width: int, height: int, data: DisplayData, orientation: DisplayO
     
     # Column 1: Weight
     draw.text((lbl_x_1, lbl_y), "WEIGHT", fg_color, label_font)
-    fmt_weight = "{:0.1f}".format(data.weight)
+    fmt_weight = "--" if data.connecting else "{:0.1f}".format(data.weight)
     w = draw.textlength(fmt_weight, header_val_font)
     h = header_val_font.size
     draw.text(((col_w - w) / 2, (header_h + 12 - h) / 2), fmt_weight, fg_color, header_val_font)
@@ -1113,7 +1117,13 @@ def draw_frame(width: int, height: int, data: DisplayData, orientation: DisplayO
              img.paste(logo_img, (logo_x, logo_y), logo_img)
 
     # --- 5. READY STATE (Lion Logo, or "Ready" text fallback) ---
-    if lion_img is not None:
+    if data.connecting:
+        # Not ready: a shot started now would run without the weight cutoff.
+        msg = "Connecting..."
+        w = draw.textlength(msg, value_font_med)
+        draw.text(((width - w) / 2, (header_h + footer_line_y - value_font_med.size) / 2),
+                  msg, fg_color, value_font_med)
+    elif lion_img is not None:
         # Center the lion in the idle band between the header line and the
         # footer line, so it stays centered regardless of lion_target_h.
         band_top = header_h
@@ -1134,7 +1144,7 @@ def draw_frame(width: int, height: int, data: DisplayData, orientation: DisplayO
         draw.text((center_x - w / 2, ready_y), fmt_ready, fg_color, value_font_lg)
 
     # --- 6. GRAPH ---
-    if data.flow_data is not None and len(data.flow_data) > 0:
+    if not data.connecting and data.flow_data is not None and len(data.flow_data) > 0:
         flow_rate_data = data.flow_rate_display_curve()
         
         # Determine average value: Prefer sticky frozen val, else calculate on fly (rare)

@@ -304,6 +304,9 @@ class TimemoreScale(object):
     def __init__(self, mac=None):
         self.mac = mac
         self.connected = False
+        # connected = the BLE link is up. ready = this connection has also
+        # delivered a real weight; until then `weight` means nothing.
+        self.ready = False
         self.weight = 0.0
         self.battery = 0
         self.units = 'grams'
@@ -420,6 +423,9 @@ class TimemoreScale(object):
                 return
 
             logging.info(f"Connected to Timemore {self.mac}")
+            # Drop the previous connection's reading before announcing the link.
+            self.ready = False
+            self.weight = 0.0
             self.connected = True
             if self._search_miss_count:
                 logging.info("Timemore %s reconnected after %d missed scan(s)."
@@ -518,6 +524,9 @@ class TimemoreScale(object):
             info = decode_weight_packet(payload)
             if info.get("valid"):
                 self.weight = info["weight"]
+                if self.connected and not self.ready:
+                    self.ready = True
+                    logging.info("Timemore ready: first weight %.1f g" % self.weight)
                 self.flow_rate = info["flow_rate"]
                 self.overload = bool(info["overload"])
                 if info["overload"]:
@@ -581,6 +590,7 @@ class TimemoreScale(object):
     def disconnect(self):
         logging.info("Disconnecting Timemore...")
         self.connected = False
+        self.ready = False
         self._stop_event.set()
 
         if self._peripheral:

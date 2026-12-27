@@ -234,6 +234,9 @@ class AcaiaScale(object):
     def __init__(self, mac=None):
         self.mac = mac
         self.connected = False
+        # connected = the BLE link is up. ready = this connection has also
+        # delivered a real weight; until then `weight` means nothing.
+        self.ready = False
         self.weight = 0.0
         self.battery = 0 
         self.units = 'grams'
@@ -359,6 +362,10 @@ class AcaiaScale(object):
 
             if self._peripheral.is_connected():
                 logging.info(f"Connected to {self.mac}")
+                # Drop the previous connection's reading before announcing the link.
+                self.ready = False
+                self.weight = 0.0
+                self.packet = bytearray()
                 self.connected = True
                 if self._search_miss_count:
                     logging.info("Acaia %s reconnected after %d missed scan(s)."
@@ -377,6 +384,10 @@ class AcaiaScale(object):
                         logging.info("Subscribed to notifications")
                     except Exception as e:
                         logging.error(f"Notify failed: {e}")
+                        # No notifications means no weight, ever: drop the link
+                        # so the scan loop retries.
+                        self.disconnect()
+                        return
 
                     # Handshake
                     self._perform_handshake()
@@ -482,7 +493,11 @@ class AcaiaScale(object):
                 self.auto_off = msg.auto_off
                 self.beep_on = msg.beep_on
             elif isinstance(msg, Message):
-                if msg.msgType == 5: self.weight = msg.value
+                if msg.msgType == 5:
+                    self.weight = msg.value
+                    if self.connected and not self.ready:
+                        self.ready = True
+                        logging.info("Acaia ready: first weight %.1f g" % self.weight)
 
     def _write_sync(self, data):
         # One writer at a time (see _write_lock). Callers must not be on a GPIO
@@ -501,6 +516,7 @@ class AcaiaScale(object):
     def disconnect(self):
         logging.info("Disconnecting...")
         self.connected = False
+        self.ready = False
         self._stop_event.set()
         
         if self._peripheral:

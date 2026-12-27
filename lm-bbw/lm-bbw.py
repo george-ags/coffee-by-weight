@@ -136,24 +136,28 @@ def update_overshoot(scale, mgr: ControlManager):
 
 SHOT_TIMEOUT_SECONDS = 60.0
 
+def check_shot_timeout(mgr: ControlManager):
+    """Hard stop for every shot, whatever the scale is doing."""
+    if mgr.relay_on() and mgr.shot_time_elapsed() >= SHOT_TIMEOUT_SECONDS:
+        logging.warning("Shot reached %.0fs timeout - disabling relay, skipping memory update"
+                        % SHOT_TIMEOUT_SECONDS)
+        mgr.disable_relay()
+
+
 def check_target_disable_relay(scale: Scale, mgr: ControlManager):
     if mgr.shot_time_elapsed() < 1.5:
         return
 
-    # A shot started without the scale stays manual to the end, even if the
-    # scale connects part-way through: with no baseline the raw reading is the
+    # A shot started before the scale was ready stays manual to the end, even if
+    # it becomes ready part-way through: with no baseline the raw reading is the
     # cup plus the coffee, which would trip the cutoff on the first sample.
     if not mgr.shot_has_baseline:
         return
 
     if mgr.relay_on() and mgr.net_weight(scale.weight) > mgr.current_memory().target_minus_overshoot():
-        if mgr.shot_time_elapsed() >= SHOT_TIMEOUT_SECONDS:
-            logging.info("Shot reached 60s timeout - disabling relay, skipping memory update")
-            mgr.disable_relay()
-        else:
-            mgr.disable_relay()
-            overshoot_update_executor.submit(update_overshoot, scale, mgr)
-            logging.debug("Scheduling overshoot check and update")
+        mgr.disable_relay()
+        overshoot_update_executor.submit(update_overshoot, scale, mgr)
+        logging.debug("Scheduling overshoot check and update")
 
 
 def main():
@@ -191,6 +195,7 @@ def main():
     # Lets the manager snapshot the current raw weight when a shot starts, for
     # the software tare baseline (see ControlManager._start_shot / net_weight).
     mgr.add_weight_reader(lambda: scale.weight)
+    mgr.add_ready_reader(lambda: scale.ready)
 
     # Start the web server now that mgr + scale exist, so the setup page can
     # trigger scans and pin a scale.
@@ -202,7 +207,6 @@ def main():
     last_weight: Optional[float] = None
     
     last_relay_state = False
-    shot_started_with_scale = False
 
     hb_last = timer()
     hb_iterations = 0
@@ -224,18 +228,20 @@ def main():
         relay_is_on = mgr.relay_on()
 
         if relay_is_on and not last_relay_state:
-            shot_started_with_scale = is_connected
-            if shot_started_with_scale:
+            if mgr.shot_has_baseline:
                 logging.info("Shot Started in GRAVIMETRIC Mode")
             else:
                 logging.info("Shot Started in MANUAL Mode (Scale not ready)")
+
+        # Before the weight cutoff, so a timed-out shot never updates overshoot.
+        check_shot_timeout(mgr)
 
         if is_connected:
             mgr.update_tare_verification()
             check_target_disable_relay(scale, mgr)
         
         elif relay_is_on:
-            if shot_started_with_scale:
+            if mgr.shot_has_baseline:
                 logging.warning("LOST SCALE CONNECTION DURING SHOT - EMERGENCY STOP")
                 mgr.disable_relay()
             else:
@@ -266,7 +272,10 @@ def main():
             hb_elapsed = now - hb_last
             if hb_elapsed >= LOOP_HEARTBEAT_SECONDS:
                 state = "brewing" if relay_is_on else ("asleep" if mgr.is_sleeping else "idle")
-                scale_state = ("connected (%.1fg)" % scale.weight) if is_connected else "disconnected"
+                is_ready = is_connected and scale.ready
+                scale_state = (("connected (%.1fg)" % scale.weight) if is_ready
+                               else "connected, no weight yet" if is_connected
+                               else "disconnected")
                 # Naming a stuck line here means the heartbeat alone explains a
                 # button that "does nothing": a latched-low pin fires no edges.
                 stuck = mgr.stuck_buttons()
@@ -277,7 +286,7 @@ def main():
                 # DEBUG so the journal is not filled with identical lines. The
                 # weight is deliberately not part of the comparison.
                 hb_rate = hb_iterations / hb_elapsed
-                hb_state = (is_connected, mgr.current_memory().name, state, stuck)
+                hb_state = (is_connected, is_ready, mgr.current_memory().name, state, stuck)
                 rate_moved = (hb_logged_rate is None
                               or abs(hb_rate - hb_logged_rate) > 0.3 * hb_logged_rate)
                 changed = hb_state != hb_logged_state or rate_moved
@@ -307,6 +316,7 @@ TARE_SETTLE_SECONDS = 1.5
 
 def update_display(scale: Scale, mgr: ControlManager, display: Display, last_time: float, last_weight: float, timeout_stop: bool = False, force_ready: bool = False) -> (float, float):
     now = timer()
+    ready = scale.ready
     # During a shot (and its drip-out window) show the software-tared weight so
     # the reading starts at 0 and reflects the poured amount; when idle show the
     # raw reading so the display agrees with the scale's own readout.
@@ -333,10 +343,15 @@ def update_display(scale: Scale, mgr: ControlManager, display: Display, last_tim
     data = DisplayData(weight, sample_rate, mgr.current_memory(), mgr.flow_rate_data,
                        scale.battery, mgr.relay_on(), mgr.shot_time_elapsed(),
                        mgr.image_needs_save, smoothing, timeout_stop=timeout_stop, force_ready=force_ready,
-                       vendor=getattr(scale, 'vendor', None), tare_failed=mgr.tare_failed)
+                       vendor=getattr(scale, 'vendor', None), tare_failed=mgr.tare_failed,
+                       connecting=not ready)
     display.display_on()
     display.put_data(data)
     mgr.image_needs_save = False
+    if not ready:
+        # No real weight yet. Returning a placeholder 0 would make the first real
+        # reading (the cup) look like a huge flow spike.
+        return None, None
     return now, weight
 
 

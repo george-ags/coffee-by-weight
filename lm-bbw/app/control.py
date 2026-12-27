@@ -166,12 +166,13 @@ class ControlManager:
 
         # Reads the scale's current raw weight; wired via add_weight_reader().
         self._weight_reader: Optional[Callable] = None
+        self._ready_reader: Optional[Callable] = None
         # Software tare baseline: the platter load captured at the instant a
         # shot starts. Subtracted from every shot-critical weight reading so the
         # tracked shot weight starts at 0 regardless of whether/when the
         # hardware tare lands. See net_weight() / in_shot_window().
         self.shot_tare_offset: float = 0.0
-        # True only when the current shot started with the scale connected, so
+        # True only when the current shot started with the scale ready, so
         # shot_tare_offset is a real baseline. A shot started without the scale
         # has no zero reference: if the scale connects mid-shot its raw reading
         # includes the cup, and must never be compared to the target.
@@ -656,6 +657,17 @@ class ControlManager:
         """Wire a zero-arg callable that returns the scale's current raw weight."""
         self._weight_reader = callback
 
+    def add_ready_reader(self, callback: Callable):
+        """Wire a zero-arg callable: is the scale delivering real weights?"""
+        self._ready_reader = callback
+
+    def _scale_is_ready(self) -> bool:
+        """
+        Read live rather than cached by the main loop. A BLE link alone is not
+        enough: no weight arrives until the driver has subscribed.
+        """
+        return self._ready_reader is not None and bool(self._ready_reader())
+
     def _read_scale_weight(self) -> float:
         """Current raw scale weight (last notification), or 0.0 if unavailable."""
         if self._weight_reader is not None:
@@ -930,16 +942,24 @@ class ControlManager:
             # Leaving the Ready/logo screen for a live shot.
             self.ready_screen_active = False
 
+            # Decide the shot's mode before the relay turns on, so the main loop
+            # never sees a running shot with the previous shot's baseline. These
+            # are plain attribute reads and cost the pour nothing.
+            has_baseline = self._scale_is_ready()
+            self.shot_tare_offset = self._read_scale_weight() if has_baseline else 0.0
+            self.shot_has_baseline = has_baseline
+            self._tare_verify_active = False
+            self.tare_failed = False
+
             # Priority to relay (coffee first), then tare.
             self.shot_timer_start = timer()
-            self.shot_has_baseline = False
             self.relay.on()
 
-        if self.scale_is_connected_flag:
+        if has_baseline:
             # Two-part tare, coffee-first (relay is already on above):
             #
-            # 1. Software baseline: snapshot the platter load (cup + any residue)
-            #    right now and use it as this shot's zero (see net_weight()).
+            # 1. Software baseline: the platter load (cup + any residue) was
+            #    snapshotted above as this shot's zero (see net_weight()).
             #    Applied instantly and immune to BLE/tare latency, so the shot is
             #    accurate no matter what the hardware tare does.
             # 2. Hardware tare + verify: still issue the scale's own tare so its
@@ -948,20 +968,16 @@ class ControlManager:
             #    absorb it cleanly; if it never lands we raise tare_failed so the
             #    display can flag it. (Per the vendor doc a BooKoo in automatic
             #    mode ignores the tare entirely, which this will surface.)
-            self.shot_tare_offset = self._read_scale_weight()
-            self.shot_has_baseline = True
             self._do_tare()
-            self.tare_failed = False
-            self._tare_verify_active = True
             self._tare_verify_deadline = timer() + TARE_VERIFY_TIMEOUT
             self._tare_prev_raw = self.shot_tare_offset
+            self._tare_verify_active = True
             logging.info("Shot start: software baseline %.2f g; hardware tare sent, verifying zero..."
                          % self.shot_tare_offset)
         else:
-            self.shot_tare_offset = 0.0
-            self._tare_verify_active = False
-            self.tare_failed = False
-            logging.info("Scale Not Connected -> Skipping Tare")
+            logging.info("Scale %s -> Skipping Tare"
+                         % ("Connected But Not Ready" if self.scale_is_connected_flag
+                            else "Not Connected"))
 
 
 def try_connect_scale(scale: Scale, mgr: ControlManager) -> bool:

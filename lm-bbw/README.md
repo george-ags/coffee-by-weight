@@ -42,7 +42,8 @@ This project was inspired by and originally based on Marcus Sorensen's [Apollo](
 - **Scan & select** — a Bluetooth setup page scans for nearby scales and lets you pin a specific one; once pinned, only that scale is used and others are ignored. Unrecognized devices can be picked by address and assigned a brand.
 - **Web configuration** — change settings from a browser; no SSH required.
 - **Auto-connect / auto-sleep** — reconnects to the last known (or pinned) scale and idles gracefully (especially handy with the display-less Umbra).
-- **Safety first** — paddle watchdog, emergency stop if the scale drops mid-shot, and a 60-second hard timeout.
+- **Safety first** — paddle watchdog, emergency stop if the scale drops mid-shot, and a 60-second hard timeout on every shot, with or without the scale.
+- **Honest ready screen** — shows `Connecting...` until the scale has sent its first weight. A shot started before then runs in manual mode: no weight cutoff, stop it with the paddle.
 - **Portrait or landscape** display orientation; supports the WaveShare 2.0" and 2.4" modules.
 
 ---
@@ -434,7 +435,7 @@ Sets up the Display and ControlManager, then orchestrates data collection, the t
 
 ### Scale drivers (`common/scales.py`, `common/scale_acaia.py`, `common/scale_bookoo.py`, `common/scale_timemore.py`)
 
-These live in the repo's shared `common/` package (used by every app in coffee-by-weight, not just LM-BBW), so a driver fix lands everywhere with one commit. Each vendor has its own driver exposing a common interface (`connect`, `disconnect`, `tare`, and `mac` / `connected` / `weight` / `battery` / `units`). `scales.py` is the vendor-neutral layer: a combined scanner that tags each device with its brand, a factory, and a `Scale` wrapper that delegates to the right backend and can switch vendors in place. To add a new vendor, write a driver with the same interface and register its advertised-name prefix and constructor in `scales.py`. Two conventions every driver follows: `connect()` mints a **fresh** stop event per connection session and passes it to the connect/heartbeat threads, so a thread left over from a previous session sees its own (already set) event and exits rather than adopting the new connection; and `_write_sync()` holds a per-scale write lock, because simplepyble calls into BlueZ and is not safe to enter concurrently. All BLE scans are serialized through a single lock in `common/ble.py` so the adapter is never scanned by two code paths at once.
+These live in the repo's shared `common/` package (used by every app in coffee-by-weight, not just LM-BBW), so a driver fix lands everywhere with one commit. Each vendor has its own driver exposing a common interface (`connect`, `disconnect`, `tare`, and `mac` / `connected` / `ready` / `weight` / `battery` / `units`). `scales.py` is the vendor-neutral layer: a combined scanner that tags each device with its brand, a factory, and a `Scale` wrapper that delegates to the right backend and can switch vendors in place. To add a new vendor, write a driver with the same interface and register its advertised-name prefix and constructor in `scales.py`. Two conventions every driver follows: `connect()` mints a **fresh** stop event per connection session and passes it to the connect/heartbeat threads, so a thread left over from a previous session sees its own (already set) event and exits rather than adopting the new connection; and `_write_sync()` holds a per-scale write lock, because simplepyble calls into BlueZ and is not safe to enter concurrently. All BLE scans are serialized through a single lock in `common/ble.py` so the adapter is never scanned by two code paths at once.
 
 ---
 

@@ -167,6 +167,11 @@ class Scale:
         return self._impl.connected
 
     @property
+    def ready(self):
+        """Linked AND a real weight has arrived on this connection."""
+        return self._impl.connected and self._impl.ready
+
+    @property
     def weight(self):
         return self._impl.weight
 
