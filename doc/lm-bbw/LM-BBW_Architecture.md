@@ -139,6 +139,7 @@ stateDiagram-v2
     Summary --> LiveShot: paddle ON
     Summary --> Logo: idle > READY_SCREEN_TIMEOUT
     Warning --> LiveShot: paddle ON
+    Warning --> Logo: idle > READY_SCREEN_TIMEOUT
     Logo --> Dark: idle > IDLE_TIMEOUT, or scale lost
     Summary --> Dark: idle > IDLE_TIMEOUT, or scale lost
     Warning --> Dark: idle > IDLE_TIMEOUT, or scale lost
@@ -158,7 +159,7 @@ stateDiagram-v2
 - **Connecting** shows `Connecting...` and `--` for the weight. A shot started now would be manual.
 - **Logo** is the LM lion screen (also the "ready" state). After a shot it returns here once `READY_SCREEN_TIMEOUT` (default 180 s) of inactivity passes — and it is **latched**: weight wiggle or button presses won't revert it; only the next shot start does.
 - **Manual** shows a `MANUAL MODE` banner, a large timer and "Stop with the paddle", even with no scale. There is no flow graph, because its time axis would not match the timer if the scale joined partway through. **ManualResult** keeps the final time up for `MANUAL_RESULT_SECONDS` (20 s) and says whether the scale is ready.
-- **Warning** is a flashing icon over the graph. It stays, even over the logo, until the next shot or until the screen goes dark. A manual shot shows "Time limit reached" instead.
+- **Warning** is a flashing icon over the graph. It stops when the logo returns, the next shot starts or the screen goes dark. A manual shot shows "Time limit reached" instead.
 - **DripOut** keeps the graph and weight updating for `DRIP_OUT_WINDOW` (default 3.5 s); the cup/avg summary line is hidden until the window closes (but it is force-shown on the saved snapshot).
 - **LiveShot** and **Manual** redraw on every frame from the main loop, and additionally self-tick every `TIMER_TICK_SECONDS` (default 0.1 s) so the brew timer advances smoothly even though frames arrive at the slower `REFRESH_RATE`. A tick reuses the last frame with only the elapsed time advanced, so nothing else on screen — graph, weight, smoothing — is affected. Each frame carries the time it was measured, so queueing delay doesn't make the timer lag or step backwards. Ticking stops when the relay turns off, and gives up (with a warning) if no real frame arrives for 2 s. All display timing uses `time.monotonic()`, so an NTP clock step can't expire the drip-out window or freeze the warning flash mid-shot.
 - Each finished shot logs one `Shot render:` line with the frame count, average and worst render time against the tick budget — the measurement that says whether this hardware can actually sustain the configured tick rate.

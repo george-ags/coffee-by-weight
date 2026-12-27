@@ -839,8 +839,12 @@ class Display:
                     else:
                         self.drip_out_locked = True
 
-                # 4. Activate timeout-stop warning
-                if data.timeout_stop and not self.show_warning:
+                # 4. Activate timeout-stop warning. It ends when the logo returns;
+                # timeout_stop itself stays set until the next shot.
+                if data.force_ready:
+                    self.show_warning = False
+                    self.warn_flash_state = False
+                elif data.timeout_stop and not self.show_warning:
                     self.show_warning = True
                     self.warn_flash_state = True
                     self.warn_flash_time = time.monotonic()
