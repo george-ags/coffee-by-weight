@@ -43,7 +43,7 @@ This project was inspired by and originally based on Marcus Sorensen's [Apollo](
 - **Web configuration** — change settings from a browser; no SSH required.
 - **Auto-connect / auto-sleep** — reconnects to the last known (or pinned) scale and idles gracefully (especially handy with the display-less Umbra).
 - **Safety first** — paddle watchdog, emergency stop if the scale drops mid-shot, and a 60-second hard timeout on every shot, with or without the scale.
-- **Honest ready screen** — shows `Connecting...` until the scale has sent its first weight. A shot started before then runs in manual mode: no weight cutoff, stop it with the paddle.
+- **Honest ready screen** — shows `Connecting...` until the scale has sent its first weight. A shot started before then runs in manual mode: no weight cutoff, stop it with the paddle. The screen then shows a `MANUAL MODE` banner and a large shot timer, even with no scale connected, and keeps the final time up for 20 seconds.
 - **Portrait or landscape** display orientation; supports the WaveShare 2.0" and 2.4" modules.
 
 ---

@@ -37,6 +37,7 @@ try:
     value_font_med = ImageFont.truetype(_quick, 28)
     value_font_lg = ImageFont.truetype(_quick, 36)
     value_font_lg_bold = ImageFont.truetype(_quick_bold, 36)
+    timer_font_xl = ImageFont.truetype(_quick_bold, 60)
 except Exception as e:
     # If the font files are missing, fall back to PIL's built-in font so the
     # display degrades gracefully instead of crashing later with NameError on
@@ -44,7 +45,7 @@ except Exception as e:
     logging.error(f"Error loading fonts, falling back to default: {e}")
     _default = ImageFont.load_default()
     label_font = label_font_sml = label_font_mid = label_font_lg = _default
-    value_font = value_font_med = value_font_lg = value_font_lg_bold = _default
+    value_font = value_font_med = value_font_lg = value_font_lg_bold = timer_font_xl = _default
 
 # --- GRAPH CONFIGURATION ---
 Graph_Max_Display_Value = 4
@@ -195,6 +196,7 @@ except Exception as e:
 bg_color = "BLACK"
 light_bg_color = "DIMGREY"
 fg_color = "WHITE"
+manual_color = "#ffa500"
 
 # --- HELPER: Draw Vendor Badge ---
 def draw_vendor_badge(draw, img, xy, vendor):
@@ -456,7 +458,8 @@ class DisplayData:
     def __init__(self, weight: float, sample_rate: float, memory, flow_data: list, battery: int,
                  paddle_on: bool, shot_time_elapsed: float, save_image: bool = False,
                  flow_smooth_factor: int = 10, timeout_stop: bool = False, force_ready: bool = False,
-                 vendor: str = None, tare_failed: bool = False, connecting: bool = False):
+                 vendor: str = None, tare_failed: bool = False, connecting: bool = False,
+                 manual: bool = False, manual_timeout: bool = False):
         self.weight = weight
         self.sample_rate = sample_rate
         self.memory = memory
@@ -476,6 +479,13 @@ class DisplayData:
         self.tare_failed = tare_failed
         # True while the scale is linked but has not sent a weight yet.
         self.connecting = connecting
+        # A shot without a weight cutoff is pouring or has just finished.
+        self.manual = manual
+        # ...and it was stopped by the shot timeout.
+        self.manual_timeout = manual_timeout
+        # When shot_time_elapsed was measured. The monotonic clock is shared
+        # between processes, so the display can account for queueing delay.
+        self.created_mono = time.monotonic()
 
     def flow_rate_display_curve(self) -> list:
         """
@@ -749,8 +759,12 @@ class Display:
                     last_good_data = data
                     last_real_frame_mono = time.monotonic()
                     if data.paddle_on:
-                        tick_anchor_mono = last_real_frame_mono
+                        # Anchor to when the time was measured, not when it was
+                        # received, and draw the time as of now. Otherwise the
+                        # timer lags by the queue delay and can step backwards.
+                        tick_anchor_mono = data.created_mono
                         tick_anchor_elapsed = data.shot_time_elapsed
+                        data.shot_time_elapsed += last_real_frame_mono - tick_anchor_mono
                     ticking = bool(data.paddle_on) and Timer_Tick_Seconds > 0
                 # -------------------------
 
@@ -904,6 +918,8 @@ class Display:
                     getattr(data, 'tare_failed', False),
                     # "Connecting..." -> Ready, even if the first weight is 0.0.
                     data.connecting,
+                    data.manual,
+                    data.manual_timeout,
                 )
 
                 if animating or just_woke or data.save_image or render_sig != self.last_render_sig:
@@ -976,6 +992,28 @@ class Display:
                 logging.error(f"CRASH IN DISPLAY LOOP: {e}")
                 traceback.print_exc()
                 time.sleep(1)
+
+
+def draw_manual_shot(draw: ImageDraw, width: int, top: int, bottom: int, data: DisplayData):
+    """Manual-mode screen: a banner, a large shot timer and what to do next."""
+    def centered(y, text, font, color):
+        draw.text(((width - draw.textlength(text, font)) / 2, y), text, color, font)
+
+    draw.rectangle((0, top + 2, width, top + 32), fill=manual_color)
+    centered(top + 6, "MANUAL MODE", label_font_mid, "BLACK")
+
+    if data.paddle_on:
+        lines = ("No weight stop", "Stop with the paddle")
+    else:
+        lines = ("Time limit reached" if data.manual_timeout else "Shot ended",
+                 "Scale not ready" if data.connecting else "Scale ready")
+    lines_y = bottom - 42
+    centered(lines_y, lines[0], label_font, manual_color)
+    centered(lines_y + 19, lines[1], label_font, fg_color)
+
+    # Timer centred in the space between the banner and the text.
+    centered((top + 32 + lines_y) / 2 - 38, "{:0.1f}".format(data.shot_time_elapsed),
+             timer_font_xl, fg_color)
 
 
 def draw_frame(width: int, height: int, data: DisplayData, orientation: DisplayOrientation, frozen_avg: float = None, frozen_weight: float = None, show_warning: bool = False) -> Image:
@@ -1117,7 +1155,9 @@ def draw_frame(width: int, height: int, data: DisplayData, orientation: DisplayO
              img.paste(logo_img, (logo_x, logo_y), logo_img)
 
     # --- 5. READY STATE (Lion Logo, or "Ready" text fallback) ---
-    if data.connecting:
+    if data.manual:
+        draw_manual_shot(draw, width, header_h, footer_line_y, data)
+    elif data.connecting:
         # Not ready: a shot started now would run without the weight cutoff.
         msg = "Connecting..."
         w = draw.textlength(msg, value_font_med)
@@ -1144,7 +1184,7 @@ def draw_frame(width: int, height: int, data: DisplayData, orientation: DisplayO
         draw.text((center_x - w / 2, ready_y), fmt_ready, fg_color, value_font_lg)
 
     # --- 6. GRAPH ---
-    if not data.connecting and data.flow_data is not None and len(data.flow_data) > 0:
+    if not data.manual and not data.connecting and data.flow_data is not None and len(data.flow_data) > 0:
         flow_rate_data = data.flow_rate_display_curve()
         
         # Determine average value: Prefer sticky frozen val, else calculate on fly (rare)
@@ -1213,6 +1253,7 @@ def draw_frame(width: int, height: int, data: DisplayData, orientation: DisplayO
     # --- 8. VENDOR BADGE (top-left of main area, always shown) ---
     # Drawn last so it sits on top of the graph during brewing; on the ready
     # screen the lion is centered, so the top-left corner is clear.
-    draw_vendor_badge(draw, img, (4, header_h + 4), getattr(data, 'vendor', None))
+    if not data.manual:   # the manual banner occupies that corner
+        draw_vendor_badge(draw, img, (4, header_h + 4), getattr(data, 'vendor', None))
 
     return img

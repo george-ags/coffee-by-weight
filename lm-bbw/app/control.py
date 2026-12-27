@@ -14,6 +14,9 @@ from gpiozero import Button, DigitalOutputDevice
 
 from common.scales import Scale, find_all_scales, find_all_devices, DEFAULT_VENDOR
 
+# How long a finished manual shot (and its final time) stays on screen.
+MANUAL_RESULT_SECONDS = 20.0
+
 default_target = 36.0
 default_overshoot = 1.0
 memory_save_file = "memory.save"
@@ -888,7 +891,17 @@ class ControlManager:
         elif self.relay_on():
             return timer() - self.shot_timer_start
         else:
-            return self.relay_off_time - self.shot_timer_start
+            # Clamped: _start_shot() sets the start an instant before the relay.
+            return max(0.0, self.relay_off_time - self.shot_timer_start)
+
+    def manual_shot_on_screen(self) -> bool:
+        """
+        True while a shot without a weight cutoff is pouring, and for
+        MANUAL_RESULT_SECONDS afterwards so its final time can be read.
+        """
+        if self.shot_timer_start is None or self.shot_has_baseline:
+            return False
+        return bool(self.relay_on()) or (timer() - self.relay_off_time) < MANUAL_RESULT_SECONDS
 
     def _change_target(self, amount):
         if not self.tgt_button_was_held:
@@ -1011,14 +1024,18 @@ def try_connect_scale(scale: Scale, mgr: ControlManager) -> bool:
             logging.debug("Clearing old shot data (Preparing to Connect)")
             mgr.flow_rate_data.clear()
 
-            # Only reset the shot timer if we are NOT mid-shot.
-            if not mgr.relay_on():
-                mgr.shot_timer_start = None
-
-            # Check for ghost relay state (safety) under the relay lock.
+            # Under the relay lock: this runs on every reconnect attempt, and
+            # must not wipe the timer of a shot that is starting right now.
             with mgr._relay_lock:
+                # Only reset the shot timer if we are NOT mid-shot and a manual
+                # shot's final time is not still being shown.
+                if not mgr.relay_on() and not mgr.manual_shot_on_screen():
+                    mgr.shot_timer_start = None
+
+                # Check for ghost relay state (safety).
                 if mgr.relay_on() and not mgr.paddle_switch.is_pressed:
                     logging.warning("Ghost Start detected during connection. Forcing Relay OFF.")
+                    mgr.relay_off_time = timer()   # the shot timer stops here
                     mgr.relay.off()
 
             scale.connect()

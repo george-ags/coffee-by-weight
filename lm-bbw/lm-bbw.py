@@ -256,7 +256,8 @@ def main():
 
         last_relay_state = relay_is_on
 
-        if scale is not None and scale.connected:
+        # A manual shot keeps the screen on even with no scale at all.
+        if scale is not None and (scale.connected or mgr.manual_shot_on_screen()):
             force_ready = mgr.should_show_ready_screen()
             (last_sample_time, last_weight) = update_display(scale, mgr, display, last_sample_time, last_weight, timeout_stop, force_ready)
         else:
@@ -339,12 +340,18 @@ def update_display(scale: Scale, mgr: ControlManager, display: Display, last_tim
             # scale noise or a late tare step, so clamp it to zero.
             if mgr.relay_on() and g_per_s < 0:
                 g_per_s = 0.0
-            mgr.add_flow_rate_data(g_per_s)
+            # No graph for a manual shot: the scale may join part-way through, so
+            # the curve and its time axis would not match the shot timer.
+            if mgr.shot_has_baseline:
+                mgr.add_flow_rate_data(g_per_s)
+    manual = mgr.manual_shot_on_screen()
     data = DisplayData(weight, sample_rate, mgr.current_memory(), mgr.flow_rate_data,
                        scale.battery, mgr.relay_on(), mgr.shot_time_elapsed(),
-                       mgr.image_needs_save, smoothing, timeout_stop=timeout_stop, force_ready=force_ready,
+                       mgr.image_needs_save, smoothing,
+                       # A manual shot reports its timeout on its own screen.
+                       timeout_stop=timeout_stop and mgr.shot_has_baseline, force_ready=force_ready,
                        vendor=getattr(scale, 'vendor', None), tare_failed=mgr.tare_failed,
-                       connecting=not ready)
+                       connecting=not ready, manual=manual, manual_timeout=manual and timeout_stop)
     display.display_on()
     display.put_data(data)
     mgr.image_needs_save = False
